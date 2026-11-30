@@ -384,17 +384,19 @@ class Vault:
         return self.bridge.device_id()
 
     @contextmanager
-    def locked(self, *, blocking: bool = False):
+    def locked(self, *, blocking: bool = False, waiting=None):
         """Serialize renewals, since each one consumes the saved ticket, and every change to the logins.
 
         An older Scuffle renews under the same lock file, so its session moves only between its renewals.
+        A launch holds it until its game has logged on, and waits for it with waiting, which is called
+        once when another launch has it.
         """
         if self._held:
             yield self
             return
         self._prepare()
         try:
-            with system.locked_file(self.directory / 'session.lock', blocking=blocking):
+            with system.locked_file(self.directory / 'session.lock', blocking=blocking, waiting=waiting):
                 self._held = True
                 try:
                     try:

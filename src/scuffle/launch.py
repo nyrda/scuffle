@@ -26,6 +26,10 @@ from .runtime.proton import Proton, find_protons, find_umu
 from .settings import Settings, data_dir
 
 STARTUP_TIMEOUT = 120
+# How long a launch waits for its game to log on before the next launch may write its ticket.
+LOGON_TIMEOUT = 60
+# Battle.net's own port, which games log on through.
+BATTLENET_PORT = 1119
 
 
 @dataclass
@@ -188,6 +192,29 @@ def chosen_account(settings: Settings, known: dict | None) -> dict | None:
     return next((account for account in accounts if account['id'] == saved), None)
 
 
+def wait_for_logon(executable: Path, earlier: set[int], process: subprocess.Popen) -> str:
+    """Wait until the game has used its ticket and WoW account, which it reads from the registry.
+
+    Every game reads them from the same key, so the next launch's ticket would replace them. The game
+    reads them as it logs on to Battle.net, over a connection to port 1119. It closes that connection
+    once it is logged in to its WoW account, or when the logon failed. earlier are the game processes
+    that ran before this launch.
+    """
+    deadline = time.monotonic() + LOGON_TIMEOUT
+    connected = False
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return 'exited'
+        ports = [system.remote_ports(pid) for pid in set(system.game_processes(executable)) - earlier]
+        if ports and None not in ports:
+            if any(BATTLENET_PORT in found for found in ports):
+                connected = True
+            elif connected:
+                return 'logged on'
+        time.sleep(0.25)
+    return 'still logging on' if connected else 'no logon seen'
+
+
 class Launcher:
     def __init__(self, settings: Settings, library: Library, runtime: GameRuntime | None = None,
                  vault: Vault | None = None):
@@ -302,7 +329,8 @@ class Launcher:
         arguments = entry.launch_arguments(mode, plan.arguments)
         version = int(state['version'].rsplit('.', 1)[-1])
         status = status or (lambda text: None)
-        with self.vault.locked():
+        # Another launch holds the lock until its game has logged on, which takes seconds. This one waits.
+        with self.vault.locked(waiting=lambda: status('Waiting for another launch')):
             # Read once under the lock, so switching accounts meanwhile never changes the session used.
             login = self.vault.active()
             status('Connecting')        # renews the saved session, or signs in if it has none
@@ -327,6 +355,7 @@ class Launcher:
                             state['version'], getattr(getattr(self.runtime, 'proton', None), 'name', 'Windows'),
                             ' '.join(arguments) or 'none', ' '.join(sorted(plan.environment)) or 'none',
                             ' '.join(Path(part).name for part in plan.wrapper) or 'none', log.name if log else 'none')
+            earlier = set(system.game_processes(executable))
             process = self.runtime.start(executable, arguments, self.vault.token, ack,
                                          environment=plan.environment, wrapper=plan.wrapper,
                                          account=(account['name'], account['region']) if account else None,
@@ -339,6 +368,11 @@ class Launcher:
                     if ack.is_file():
                         try:
                             if json.loads(ack.read_text()).get('game_started') is True:
+                                self.vault.token.unlink(missing_ok=True)    # the game's registry holds it now
+                                status('Logging in')
+                                # Under the session lock, so no other launch replaces the ticket meanwhile.
+                                ended = wait_for_logon(executable, earlier, process)
+                                events.log.info('%s started: %s', code, ended)
                                 return process
                         except ValueError:
                             pass

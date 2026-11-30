@@ -60,8 +60,8 @@ class LinuxRuntime(GameRuntime):
 
     def environment(self) -> dict:
         env = os.environ.copy()
-        # Some launchers export this globally. It makes UMU re-enter a running
-        # container of the same prefix and would tie the game to it.
+        # Some launchers export this globally. Creating the prefix starts no game, so it neither
+        # joins a container nor waits for one. Only a game start sets it.
         env.pop('UMU_CONTAINER_NSENTER', None)
         env.update(WINEPREFIX=str(self.prefix), PROTONPATH=str(self.proton.path), GAMEID=self.GAMEID,
                    WINEDEBUG='-all', UMU_LOG='warn')
@@ -87,9 +87,11 @@ class LinuxRuntime(GameRuntime):
             # Proton picks its log channels only when WINEDEBUG is unset.
             env.pop('WINEDEBUG', None)
         env.update(extra)
-        env.pop('UMU_CONTAINER_NSENTER', None)
+        # Every game runs in one container, with one wineserver for the prefix. A game that starts
+        # while another runs joins its container through umu's launcher service. Each container's
+        # wineserver would otherwise write its own copy of the registry over the other's.
         env.update(WINEPREFIX=str(self.prefix), PROTONPATH=str(self.proton.path), GAMEID=self.GAMEID,
-                   WOW_BROKER_PIPE='1')
+                   WOW_BROKER_PIPE='1', UMU_CONTAINER_NSENTER='1')
         if 'WINEDEBUG' not in extra and env.get('WINEDEBUG') == '-all':
             # Wine's errors only, so a crash leaves its reason in the run's log without the noise.
             env['WINEDEBUG'] = '-all,err+all'

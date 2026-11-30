@@ -5,6 +5,8 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
+import time
+from typing import Callable
 
 WINDOWS = sys.platform == 'win32'
 
@@ -50,15 +52,35 @@ def unlock(handle) -> None:
 
 
 @contextmanager
-def locked_file(path: Path, *, blocking: bool = True):
-    """Hold an exclusive lock on path for the duration of the block."""
+def locked_file(path: Path, *, blocking: bool = True, waiting: Callable[[], None] | None = None):
+    """Hold an exclusive lock on path for the duration of the block.
+
+    With waiting, a lock held elsewhere is waited for however long it takes, after one call to
+    waiting. Windows gives up a blocking lock after about ten seconds, so the wait polls.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a+b') as handle:
-        lock(handle, blocking=blocking)
+        try:
+            lock(handle, blocking=blocking and waiting is None)
+        except LockBusy:
+            if waiting is None:
+                raise
+            waiting()
+            _wait_for_lock(handle)
         try:
             yield handle
         finally:
             unlock(handle)
+
+
+def _wait_for_lock(handle) -> None:
+    while True:
+        time.sleep(0.25)
+        try:
+            lock(handle, blocking=False)
+            return
+        except LockBusy:
+            continue
 
 
 def sync_directory(path: Path) -> None:
@@ -195,3 +217,65 @@ def _windows_processes() -> list[tuple[int, str, str]]:
         finally:
             kernel32.CloseHandle(handle)
     return result
+
+
+def remote_ports(pid: int) -> set[int] | None:
+    """The remote ports of the process's established TCP connections, or None when they cannot be read.
+
+    Under Wine a game's sockets belong to its own Linux process.
+    """
+    if WINDOWS:
+        return _windows_remote_ports(pid)
+    try:
+        sockets = set()
+        for fd in os.listdir(f'/proc/{pid}/fd'):
+            target = os.readlink(f'/proc/{pid}/fd/{fd}')
+            if target.startswith('socket:['):
+                sockets.add(target[8:-1])
+    except OSError:
+        return None     # gone, or a descriptor closed while it was read
+    ports = set()
+    for table in ('tcp', 'tcp6'):
+        try:
+            rows = Path(f'/proc/{pid}/net/{table}').read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            if len(fields) > 9 and fields[9] in sockets and fields[3] == '01':      # ESTABLISHED
+                ports.add(int(fields[2].rsplit(':', 1)[1], 16))
+    return ports
+
+
+def _windows_remote_ports(pid: int) -> set[int] | None:
+    import ctypes
+    import socket
+    import struct
+    from ctypes import wintypes
+    iphlpapi = ctypes.WinDLL('iphlpapi')
+    function = iphlpapi.GetExtendedTcpTable
+    function.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL, wintypes.ULONG,
+                         ctypes.c_int, wintypes.ULONG]
+    function.restype = wintypes.DWORD
+    ports = set()
+    # MIB_TCPROW_OWNER_PID: state, local address and port, remote address and port, owner.
+    # MIB_TCP6ROW_OWNER_PID: local address, scope and port, remote address, scope and port, state, owner.
+    for family, size, port_at, state_at, owner_at in ((socket.AF_INET, 24, 16, 0, 20),
+                                                       (socket.AF_INET6, 56, 44, 48, 52)):
+        needed = wintypes.DWORD(0)
+        for _ in range(5):
+            buffer = ctypes.create_string_buffer(needed.value or 4)
+            # TCP_TABLE_OWNER_PID_CONNECTIONS lists connections with their owner, without listeners.
+            result = function(buffer, ctypes.byref(needed), False, family, 4, 0)
+            if result != 122:       # ERROR_INSUFFICIENT_BUFFER, as connections come and go
+                break
+        if result != 0:
+            return None
+        count = struct.unpack_from('<I', buffer, 0)[0]
+        for index in range(count):
+            row = 4 + index * size
+            state, owner = struct.unpack_from('<I', buffer, row + state_at)[0], \
+                struct.unpack_from('<I', buffer, row + owner_at)[0]
+            if owner == pid and state == 5:     # MIB_TCP_STATE_ESTAB
+                ports.add(socket.ntohs(struct.unpack_from('<I', buffer, row + port_at)[0] & 0xFFFF))
+    return ports

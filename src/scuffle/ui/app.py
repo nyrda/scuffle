@@ -89,7 +89,7 @@ class MainWindow(QMainWindow):
         self.move_notice = self.recover_move()
         self.bus = Bus()
         self.updates: dict[str, bool] = {}
-        self.phases: dict[str, str] = {}      # client -> Checking for updates, Signing in, Starting, Running
+        self.phases: dict[str, str] = {}      # client -> Checking for updates, Signing in, Starting, Logging in, Running
         self.closing: dict[str, float] = {}   # client -> when it was asked to close
         self._running: set[str] = set()       # clients whose game runs, whoever started it
         self._running_at = float('-inf')

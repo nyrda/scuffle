@@ -102,6 +102,11 @@ On Linux, Scuffle finds Proton builds in the usual places (such as
   builds in **Settings › Clients**, or hide any client from its **⋯** menu.
   Hold Shift while running for **Force quit**. **Uninstall…** keeps shared
   content and backs up `WTF`, `Interface` and `Screenshots` by default.
+- **Several games at once.** Different clients can run side by side, each with
+  its own **WoW account**, since a WoW account plays in one game at a time.
+  The next game waits until the one before it has logged in. On Linux every
+  game runs in the first one's container, so a client's own launch variables
+  apply only when it starts first.
 - **Downloads and updates.** One job at a time with queue ordering, speed limit
   and optional **Install updates automatically** (which always waits while any
   game from the folder runs). **Start Scuffle when I sign in, in the tray**

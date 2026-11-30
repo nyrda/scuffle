@@ -648,6 +648,29 @@ reads its ticket only from `HKCU\Software\Blizzard Entertainment\Battle.net\Laun
 so Scuffle writes `WEB_TOKEN` and `ACCOUNT_TS` there right before launch.
 Scuffle never reads or uses Battle.net's own saved login.
 
+The game reads the key as it logs on, several seconds after its process starts,
+and leaves the values in place. Every game reads the same key, so a launch
+keeps the session lock until its game is done with it. Otherwise a second
+launch replaces the ticket and WoW account before the first game reads them.
+Two Retail games started 7 seconds apart both logged on as the second's
+account, and the second then failed with WOW51900308.
+
+- The game logs on over its own connection to Battle.net's port 1119, with
+  the ticket it read. It closes that connection once it is logged in to its
+  WoW account and has joined the realm, or when the logon failed. A Retail
+  start opened it 13 seconds after the process started and closed it 11
+  seconds later, at the character list.
+- So the lock goes once a game process that was not running before the
+  launch has had a connection to port 1119 and has none any more. The
+  connections are read from `/proc` on Linux, where a game's sockets belong
+  to its own process under Wine, and from `GetExtendedTcpTable` on Windows.
+- It also goes when the game exits, and after 60 seconds. With **Ask in the
+  game** the connection stays open until the user picks an account, so the
+  next launch may wait that long. The launch phase reads Logging in
+  meanwhile, and the log says which of these ended the wait.
+- `Logs/Aurora.log` names each step of the logon, but the game keeps it in
+  memory until much later, so it cannot tell when the logon ends.
+
 ### WoW account
 
 One Battle.net login can hold several WoW accounts. The game asks which one to
@@ -783,8 +806,28 @@ Going back to an older Scuffle afterwards needs a new sign-in.
 | Registry | the prefix's `HKCU` | the user's `HKCU` |
 
 The bridge does DPAPI protection, the device fingerprint, the registry write
-and the game start. The game runs in its own runtime and never joins another
-client's container.
+and the game start.
+
+On Linux every running game shares one pressure-vessel container, so the prefix
+has one `wineserver`. Each `wineserver` keeps the registry in memory and writes
+all of it back to the prefix's files. Two of them on one prefix, as separate
+containers had, each overwrote the other's changes. Every game start therefore
+sets `UMU_CONTAINER_NSENTER=1`. umu then starts its launcher service in a new
+container, and a game that starts while that container runs is sent into it
+with `proton runinprefix` through `steam-runtime-launch-client`. The service's
+name comes from the prefix's path, so only Scuffle's own games join.
+
+- A game that joins runs with the environment of the container it joins,
+  since umu passes none of its own on. The client's own launch variables
+  reach only the game that started the container, and so does a wrapper that
+  the game has to run inside, such as gamescope. GameMode wraps each game's
+  `umu-run` on the host and so works for each game. The joining game's output still
+  goes to its own run log.
+- umu looks for the service five times, a second apart, before it starts a
+  new container. A start with no game running is therefore about five
+  seconds slower. umu offers no way to start the service without that search.
+- A game from an older Scuffle runs in a container without the service. A
+  new start then gets a container of its own, as before.
 
 Smart App Control and other Windows code integrity policies block unsigned
 programs, and the bridge is one. On Windows Scuffle therefore does the same
@@ -814,9 +857,8 @@ from an earlier window, counts too. A worker lists the processes at most every
   On Windows Scuffle makes the same comparison itself.
 - On Linux the game's `wineserver` lives in its pressure-vessel container. The
   bridge joins it through `nsenter` into the game's user and mount namespaces,
-  with the game's own Wine and its Wine and display variables. umu's own
-  re-entry needs `UMU_CONTAINER_NSENTER` at the start, which would make a
-  second client join the first one's container.
+  with the game's own Wine and its Wine and display variables. Since all games
+  share that container, one call reaches every game of the client.
 - Force quit sends `SIGKILL` to the game process. It is found by its first
   argument and its folder, so the bridge and `umu-run`, which name the game in
   their arguments, are left alone. They exit when the game is gone. On Windows
@@ -938,8 +980,8 @@ On Linux, global options shape the game process:
 The game command is the user's wrapper command, `gamemoderun`, `umu-run`, the
 bridge and `Wow.exe`, in that order. Its environment is the inherited one, then
 Scuffle's defaults, the toggles, the global variables and the client's own
-variables. `WINEPREFIX`, `PROTONPATH`, `GAMEID` and `WOW_BROKER_PIPE` are applied
-last and cannot be overridden. Prefix creation and bridge calls get neither the
+variables. `WINEPREFIX`, `PROTONPATH`, `GAMEID`, `WOW_BROKER_PIPE` and
+`UMU_CONTAINER_NSENTER` are applied last and cannot be overridden. Prefix creation and bridge calls get neither the
 wrappers nor the user's variables. The options are checked before the session
 is renewed, so a missing wrapper never spends a sign-in. On Windows only the
 arguments apply.
