@@ -72,6 +72,20 @@ the command line, the window on X11, Wayland and offscreen, and the bundled
 `umu-run`. On NixOS, try the AppImage with `appimage-run` with `zstd` added to
 its libraries.
 
+## AUR packages
+
+`packaging/aur/scuffle/PKGBUILD` builds Scuffle and the Windows bridge from the
+release archive against Arch's Python, PySide6, Qt WebEngine and `umu-launcher`.
+`packaging/aur/scuffle-bin/PKGBUILD` extracts the release AppImage under
+`/opt/scuffle` and puts a `/usr/bin/scuffle` wrapper in front of `AppRun` with
+`SCUFFLE_EXEC=/usr/bin/scuffle`, so it needs neither FUSE nor `multilib` and
+leaves updates to pacman.
+
+CI builds and installs both packages in an `archlinux:base-devel` container on
+every run. On a release tag of `nyrda/scuffle`, it hashes the published GitHub
+release files with `updpkgsums` and publishes both through
+`packaging/aur/publish.sh`, using the `AUR_SSH_PRIVATE_KEY` secret.
+
 ## Windows package
 
 PyInstaller cannot cross-compile, so `Scuffle.exe` is built on Windows:
@@ -130,12 +144,12 @@ and `packaging/windows/requirements.txt`. Their sources are at those projects.
 ## Releases
 
 A tag such as `v0.1.0` that matches the version in `pyproject.toml` makes CI
-build both packages, test them and publish a GitHub release with
-`Scuffle-<version>-windows-x64.zip`, `Scuffle-<version>-x86_64.AppImage` and
-their `SHA256SUMS`.
-Each file gets a GitHub build attestation, which needs the repository to be
-public. Before tagging, refresh the client snapshot and the README picture, and
-raise the version in `pyproject.toml`.
+build the AppImage and Windows packages, test them, publish a GitHub release
+with `Scuffle-<version>-windows-x64.zip`, `Scuffle-<version>-x86_64.AppImage`
+and their `SHA256SUMS`, and publish `scuffle` and `scuffle-bin` to the AUR.
+Each release file gets a GitHub build attestation, which needs the repository to
+be public. Before tagging, refresh the client snapshot and the README picture,
+and raise the version in `pyproject.toml`.
 
 ```sh
 git tag v0.1.0

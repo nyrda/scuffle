@@ -18,46 +18,65 @@ content they share is stored once.
   downloading what it already has.
 - Linux through Proton and `umu-run`, and Windows natively.
 
-Scuffle is not affiliated with or endorsed by Blizzard Entertainment. Downloads
-come from Blizzard's public CDN. Scuffle is a third-party launcher, and you use
-it at your own risk. See [DESIGN.md](DESIGN.md) for how it works.
+Scuffle is not affiliated with or endorsed by Blizzard Entertainment. It is a
+third-party launcher, and you use it at your own risk.
+
+- **Unmodified game.** Downloads come straight from Blizzard's public CDN, and
+  every piece of content is verified against its key. Scuffle starts the game's
+  own executable with its sign-in token and never modifies game files, injects
+  into the game or reads its memory.
+- **Standard sign-in.** You sign in on Battle.net's own page, either inside
+  Scuffle or in your own browser. Scuffle never reads the page or what you type,
+  never touches Battle.net's saved login, and keeps its session encrypted with
+  DPAPI and owner-only permissions.
+- **Verifiable builds.** Releases are built by GitHub Actions with `SHA256SUMS`
+  and build attestations. See [DESIGN.md](DESIGN.md) for the full design.
 
 ## Install
 
-Scuffle is experimental. Back up your WTF and Interface folders before you
-point it at clients you care about, and expect rough edges. Download the
+Scuffle is experimental and developed primarily for Linux. Back up your WTF and
+Interface folders before you switch, and expect rough edges. Download the
 current version from
 [Releases](https://github.com/nyrda/scuffle/releases). Each release lists the
 SHA-256 sums of its files in `SHA256SUMS`, and GitHub records how each file was
 built, which `gh attestation verify <file> -R nyrda/scuffle` checks.
-
-**Windows**: unpack `Scuffle-<version>-windows-x64.zip` where you want Scuffle,
-for example in your user folder, and start `Scuffle.exe` in the `Scuffle`
-folder. Everything is inside that folder, the program and a `scuffle-<version>`
-folder beside it. It is not signed yet, so Smart App Control, which Windows 11
-turns on for many new installations, can block it, sometimes only on its first
-start. Scuffle 0.2.0 and earlier were a single `Scuffle.exe`, which cannot
-update itself to the folder. Unpack the new version once, and delete the old
-`Scuffle.exe`.
 
 **Linux**: the AppImage runs on Ubuntu 22.04 and newer, Fedora, Arch and
 SteamOS. Python, Qt, `umu-launcher` and the bridge are inside. Proton still
 comes from Steam, ProtonUp or another launcher.
 
 ```sh
-chmod +x Scuffle-0.1.0-x86_64.AppImage
-./Scuffle-0.1.0-x86_64.AppImage
+chmod +x Scuffle-<version>-x86_64.AppImage
+./Scuffle-<version>-x86_64.AppImage
 ```
 
 It needs FUSE, which desktops install as `fuse3`. Without it,
 `--appimage-extract-and-run` unpacks it to a temporary folder first, which goes
 when Scuffle exits, so close the game before Scuffle.
 
+**Arch**: install from the AUR. `scuffle` builds from source against Arch's own
+Python, PySide6 and `umu-launcher`, which needs `multilib`. `scuffle-bin`
+unpacks the release AppImage under `/opt/scuffle` and builds nothing on your
+machine.
+
+```sh
+yay -S scuffle   # or scuffle-bin
+```
+
 **Nix**: the flake builds Scuffle from source.
 
 ```sh
 nix profile install github:nyrda/scuffle   # or nix run github:nyrda/scuffle
 ```
+
+**Windows (best effort)**: unpack `Scuffle-<version>-windows-x64.zip` where you
+want Scuffle, for example in your user folder, and start `Scuffle.exe` in the
+`Scuffle` folder. Everything is inside that folder, the program and a
+`scuffle-<version>` folder beside it. The Windows build is less tested than
+Linux and is not signed yet, so Smart App Control, which Windows 11 turns on for
+many new installations, can block it, sometimes only on its first start. Scuffle
+0.2.0 and earlier were a single `Scuffle.exe`, which cannot update itself to the
+folder. Unpack the new version once, and delete the old `Scuffle.exe`.
 
 ## Updating Scuffle
 
@@ -66,18 +85,21 @@ window, the tray and a notification. **Update and restart** downloads it, checks
 it against the release's checksum and checks that it starts on your system, then
 replaces the program. Nothing is installed unless you click, and Scuffle waits
 while a game runs or a download is active. The AppImage and `Scuffle.exe` keep
-their file names, so shortcuts go on working. A folder Scuffle cannot write to stops the update, and
-**Release notes** has the download instead.
+their file names, so shortcuts go on working. A folder Scuffle cannot write to
+stops the update, and **Release notes** has the download instead.
 
 **Settings › General** has **Check for Scuffle updates** and **Skip this version**.
-`scuffle self-update` does the same from the command line. Nix installations are
-only told about a release, since Nix owns the package.
+`scuffle self-update` does the same from the command line. Package manager
+installations, such as Arch and Nix, are only told about a release, since the
+package manager owns the files.
 
 ## First start
 
-Choose an installation folder in the settings. Scuffle owns that folder, so do
-not let Battle.net manage it at the same time. Then install a client, or import
-one you already have.
+Choose an installation folder in the settings. Scuffle owns that folder and does
+not share one with Battle.net. If you already have World of Warcraft installed,
+use **Import…** instead of **Install**: Scuffle copies the content that matches
+the live build without downloading it again and leaves your Battle.net folder
+untouched, so you can try Scuffle alongside it and remove Battle.net later.
 
 On Linux, Scuffle finds Proton builds in the usual places, such as
 `~/.steam/root/compatibilitytools.d`, and uses the newest unless you pick one in
