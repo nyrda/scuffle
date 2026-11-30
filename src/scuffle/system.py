@@ -227,19 +227,27 @@ def remote_ports(pid: int) -> set[int] | None:
     if WINDOWS:
         return _windows_remote_ports(pid)
     try:
-        sockets = set()
-        for fd in os.listdir(f'/proc/{pid}/fd'):
-            target = os.readlink(f'/proc/{pid}/fd/{fd}')
-            if target.startswith('socket:['):
-                sockets.add(target[8:-1])
+        descriptors = os.listdir(f'/proc/{pid}/fd')
     except OSError:
-        return None     # gone, or a descriptor closed while it was read
+        return None     # gone, or not ours to read
+    sockets = set()
+    for fd in descriptors:
+        try:
+            target = os.readlink(f'/proc/{pid}/fd/{fd}')
+        except OSError:
+            continue    # closed since it was listed
+        if target.startswith('socket:['):
+            sockets.add(target[8:-1])
     ports = set()
     for table in ('tcp', 'tcp6'):
         try:
             rows = Path(f'/proc/{pid}/net/{table}').read_text().splitlines()[1:]
+        except FileNotFoundError:
+            if table == 'tcp':
+                return None
+            continue        # IPv6 is off, so it has no connections
         except OSError:
-            continue
+            return None     # an unread table must not look like a closed connection
         for row in rows:
             fields = row.split()
             if len(fields) > 9 and fields[9] in sockets and fields[3] == '01':      # ESTABLISHED

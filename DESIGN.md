@@ -659,12 +659,17 @@ account, and the second then failed with WOW51900308.
   the ticket it read. It closes that connection once it is logged in to its
   WoW account and has joined the realm, or when the logon failed. A Retail
   start opened it 13 seconds after the process started and closed it 11
-  seconds later, at the character list.
+  seconds later, at the character list. From a hard disk on Windows it
+  closed 41 to 45 seconds after the start.
 - So the lock goes once a game process that was not running before the
   launch has had a connection to port 1119 and has none any more. The
   connections are read from `/proc` on Linux, where a game's sockets belong
   to its own process under Wine, and from `GetExtendedTcpTable` on Windows.
-- It also goes when the game exits, and after 60 seconds. With **Ask in the
+  A table that cannot be read counts as unknown, never as a closed
+  connection.
+- It also goes when the game exits, and after three minutes, so a game that
+  never logs on cannot hold back every later launch. A game still loading
+  after that may read the next launch's ticket. With **Ask in the
   game** the connection stays open until the user picks an account, so the
   next launch may wait that long. The launch phase reads Logging in
   meanwhile, and the log says which of these ended the wait.

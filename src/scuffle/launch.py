@@ -27,7 +27,8 @@ from .settings import Settings, data_dir
 
 STARTUP_TIMEOUT = 120
 # How long a launch waits for its game to log on before the next launch may write its ticket.
-LOGON_TIMEOUT = 60
+# A Retail start from a hard disk logged on after 45 seconds, so this leaves room for slower ones.
+LOGON_TIMEOUT = 180
 # Battle.net's own port, which games log on through.
 BATTLENET_PORT = 1119
 

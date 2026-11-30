@@ -1,6 +1,7 @@
 """Choosing the WoW account the game starts with, from the Battle.net login's game accounts."""
 from pathlib import Path
 from types import SimpleNamespace
+import os
 import socket
 import subprocess
 import sys
@@ -153,7 +154,7 @@ def test_saved_choices_that_are_not_an_account_id_are_dropped(tmp_path, monkeypa
 # It logs on through a connection to Battle.net's port and closes it once the test lets it.
 GAME = """
 import pathlib, socket, sys, time
-battlenet = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
+battlenet = socket.create_connection((sys.argv[3], int(sys.argv[1])))
 logged_on = pathlib.Path(sys.argv[2])
 while not logged_on.exists():
     time.sleep(0.05)
@@ -174,7 +175,7 @@ class GameRuntime:
 
     def start(self, executable, arguments, token, ack, *, account=None, **kwargs):
         logged_on = self.folder / f'logged-on-{len(self.started)}'
-        game = subprocess.Popen([str(executable), '-c', GAME, str(self.port), str(logged_on)],
+        game = subprocess.Popen([str(executable), '-c', GAME, str(self.port), str(logged_on), '127.0.0.1'],
                                 executable=sys.executable, cwd=executable.parent)
         self.started.append((account, game, logged_on))
         ack.write_text('{"game_started": true}')
@@ -204,17 +205,43 @@ def wait_until(condition, seconds=10):
         time.sleep(0.05)
 
 
-def test_a_process_connection_to_battlenet_is_seen_until_it_closes(tmp_path, battlenet):
-    # On Windows the connections come from GetExtendedTcpTable, on Linux from /proc.
-    logged_on = tmp_path / 'logged-on'
-    game = subprocess.Popen([sys.executable, '-c', GAME, str(battlenet), str(logged_on)])
+@pytest.mark.parametrize('address', ['127.0.0.1', '::1'])
+def test_a_process_connection_to_battlenet_is_seen_until_it_closes(tmp_path, address):
+    # On Windows the connections come from GetExtendedTcpTable, whose IPv4 and IPv6 rows differ.
     try:
-        wait_until(lambda: battlenet in (system.remote_ports(game.pid) or ()))
+        server = socket.create_server((address, 0), family=socket.AF_INET6 if ':' in address else socket.AF_INET)
+    except OSError:
+        pytest.skip(f'{address} is not available here')
+    port = server.getsockname()[1]
+    logged_on = tmp_path / 'logged-on'
+    game = subprocess.Popen([sys.executable, '-c', GAME, str(port), str(logged_on), address])
+    try:
+        wait_until(lambda: port in (system.remote_ports(game.pid) or ()))
+        # Only the process that connected holds it, not the one listening.
+        assert port not in system.remote_ports(os.getpid())
         logged_on.touch()
         wait_until(lambda: system.remote_ports(game.pid) == set())
     finally:
         game.kill()
         game.wait()
+        server.close()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows gives up a blocking lock after ten tries')
+def test_a_launch_waits_for_the_session_lock_beyond_windows_own_retries(tmp_path):
+    held, waited = threading.Event(), []
+
+    def first_launch():
+        with Vault(tmp_path / 'session', bridge=None).locked():
+            held.set()
+            time.sleep(12)
+
+    holder = threading.Thread(target=first_launch, daemon=True)
+    holder.start()
+    held.wait(10)
+    with Vault(tmp_path / 'session', bridge=None).locked(waiting=lambda: waited.append(time.monotonic())):
+        assert waited and not holder.is_alive()
+    holder.join(5)
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='a Windows game is found by its image, which is Python here')
