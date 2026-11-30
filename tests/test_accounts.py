@@ -152,9 +152,12 @@ def test_saved_choices_that_are_not_an_account_id_are_dropped(tmp_path, monkeypa
 # A game as the runtime starts it: a process named after the client's executable, in its folder.
 # It logs on through a connection to Battle.net's port and closes it once the test lets it.
 GAME = """
-import pathlib, socket, sys, time
+import os, pathlib, socket, sys, time
 battlenet = socket.create_connection((sys.argv[3], int(sys.argv[1])))
 logged_on = pathlib.Path(sys.argv[2])
+# A Windows venv's python.exe starts the real interpreter as its child, which holds the socket.
+pathlib.Path(sys.argv[2] + '.pid.part').write_text(str(os.getpid()))
+os.replace(sys.argv[2] + '.pid.part', sys.argv[2] + '.pid')
 while not logged_on.exists():
     time.sleep(0.05)
 battlenet.close()
@@ -214,12 +217,15 @@ def test_a_process_connection_to_battlenet_is_seen_until_it_closes(tmp_path, add
     port = server.getsockname()[1]
     logged_on = tmp_path / 'logged-on'
     game = subprocess.Popen([sys.executable, '-c', GAME, str(port), str(logged_on), address])
+    pid_file = Path(f'{logged_on}.pid')
     try:
-        wait_until(lambda: port in (system.remote_ports(game.pid) or ()))
+        wait_until(pid_file.exists)
+        connected = int(pid_file.read_text())
+        wait_until(lambda: port in (system.remote_ports(connected) or ()))
         # Only the process that connected holds it, not the one listening.
         assert port not in system.remote_ports(os.getpid())
         logged_on.touch()
-        wait_until(lambda: system.remote_ports(game.pid) == set())
+        wait_until(lambda: system.remote_ports(connected) == set())
     finally:
         game.kill()
         game.wait()
