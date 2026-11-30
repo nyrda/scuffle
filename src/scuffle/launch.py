@@ -177,16 +177,17 @@ def launch_plan(settings: Settings, code: str, *, windows: bool = system.WINDOWS
     return LaunchPlan(arguments, environment, wrapper)
 
 
-def chosen_account(settings: Settings, known: dict | None) -> dict | None:
+def chosen_account(choices: dict[str, int], known: dict | None) -> dict | None:
     """The WoW account the game starts with, or None to let the game ask.
 
-    A sole account needs no choice. Of several, only the saved choice counts, so an account
-    that is gone or a different Battle.net login falls back to the game's own question.
+    choices are the settings' game_accounts. A sole account needs no choice. Of several, only the
+    saved choice counts, so an account that is gone or a different Battle.net login falls back to
+    the game's own question.
     """
     if not known:
         return None
     accounts = known['game_accounts']
-    saved = settings.game_accounts.get(str(known['owner']))
+    saved = choices.get(str(known['owner']))
     if saved is None and len(accounts) == 1:
         return accounts[0]
     # A chosen account that is gone never turns into the one left.
@@ -330,6 +331,8 @@ class Launcher:
         arguments = entry.launch_arguments(mode, plan.arguments)
         version = int(state['version'].rsplit('.', 1)[-1])
         status = status or (lambda text: None)
+        # The choice as Play was pressed. The sidebar may change it while this launch waits.
+        choices = dict(self.settings.game_accounts)
         # Another launch holds the lock until its game has logged on, which takes seconds. This one waits.
         with self.vault.locked(waiting=lambda: status('Waiting for another launch')):
             # Read once under the lock, so switching accounts meanwhile never changes the session used.
@@ -346,7 +349,7 @@ class Launcher:
                                   'Try again later.') from error
             status('Starting')
             ack = self.vault.directory / f'.launch-{os.getpid()}-{time.time_ns()}.ack'
-            account = chosen_account(self.settings, login.accounts())
+            account = chosen_account(choices, login.accounts())
             log = None if system.WINDOWS else events.game_log(code)
             if log and 'PROTON_LOG_DIR' in plan.environment:
                 # Proton's log has one name for every run. A folder of its own keeps each run's.
@@ -357,11 +360,13 @@ class Launcher:
                             ' '.join(arguments) or 'none', ' '.join(sorted(plan.environment)) or 'none',
                             ' '.join(Path(part).name for part in plan.wrapper) or 'none', log.name if log else 'none')
             earlier = set(system.game_processes(executable))
+            started = time.time()
             process = self.runtime.start(executable, arguments, self.vault.token, ack,
                                          environment=plan.environment, wrapper=plan.wrapper,
                                          account=(account['name'], account['region']) if account else None,
                                          log=log)
             process.game_log = log      # where the play thread finds how the game ended
+            process.started = started   # before the logon wait, so a crash report written while logging on counts
             process.exit_file = ack.with_name(ack.name + '.exit')     # what the bridge writes when it does
             try:
                 deadline = time.monotonic() + STARTUP_TIMEOUT

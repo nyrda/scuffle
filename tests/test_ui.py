@@ -2034,6 +2034,8 @@ OUTPUT = ' Its output is in the games folder of the logs, under Settings, Diagno
 @pytest.mark.parametrize('exit_code, report, force, bridge, expected', [
     (0, False, False, None, None),
     (0, True, False, None, 'Its crash report is in the Errors folder of its game folder.' + OUTPUT),
+    # Written while the game logged on, before Play returned.
+    (0, 'logging in', False, None, 'Its crash report is in the Errors folder of its game folder.' + OUTPUT),
     (0xC0000005, False, False, None, 'It exited with code 0xc0000005, access violation.' + OUTPUT),
     (1, False, True, None, None),          # Force quit ends a game on Windows with code 1
     # On Linux the launcher's own code can be a crash of its wrapper, as GameMode's at exit.
@@ -2052,16 +2054,23 @@ def test_a_game_that_quits_unexpectedly_notifies(qt, window, tmp_path, monkeypat
     monkeypatch.setattr(window.library, 'game_processes', lambda code: [4242])
     release = threading.Event()
 
+    errors = tmp_path / 'games/_retail_/Errors'
+
     class Game:
         returncode = None
+        started = time.time() - 30      # Play returns once the game has logged on
         game_log, exit_file = tmp_path / 'run.log', tmp_path / 'launch.ack.exit'
         game_log.write_text('wine: some output\n')
         if bridge is not None:      # as the bridge writes it once the game has ended
             exit_file.write_text(f'scuffle-bridge: game exited with code 0x{bridge:08x}\n')
+        if report == 'logging in':
+            errors.mkdir(parents=True)
+            (errors / 'crash.txt').write_text('')
+            os.utime(errors / 'crash.txt', (started + 10, started + 10))
 
         def wait(self):
             assert release.wait(30)
-            if report:
+            if report is True:
                 (tmp_path / 'games/_retail_/Errors').mkdir(parents=True)
                 (tmp_path / 'games/_retail_/Errors/crash.txt').write_text('')
             self.returncode = exit_code

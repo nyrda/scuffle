@@ -85,8 +85,7 @@ def test_a_failed_lookup_keeps_the_list_of_the_same_login_only(tmp_path, save_lo
     ({str(OWNER + 1): SECOND['id']}, [MAIN, SECOND], None),   # another login's choice
 ])
 def test_the_game_starts_with_the_saved_or_sole_account(saved, listed, expected):
-    settings = Settings(game_accounts=saved)
-    assert launch.chosen_account(settings, {'owner': OWNER, 'game_accounts': listed}) == expected
+    assert launch.chosen_account(saved, {'owner': OWNER, 'game_accounts': listed}) == expected
 
 
 def test_the_bridge_gets_the_account_before_the_game_and_its_arguments():
@@ -253,9 +252,10 @@ def test_a_launch_waits_until_the_game_before_it_has_logged_on(tmp_path, monkeyp
     runtime = GameRuntime(tmp_path, battlenet)
     phases = {MAIN['name']: [], SECOND['name']: []}
     returned = {}
+    settings = Settings()       # one for the window, as the sidebar's choice is
 
     def play(account):
-        settings = Settings(game_accounts={str(OWNER): account['id']})
+        settings.game_accounts[str(OWNER)] = account['id']      # picked in the sidebar, then Play
         launcher = launch.Launcher(settings, Library(tmp_path), runtime=runtime,
                                    vault=Vault(tmp_path / 'session', bridge=None))
         returned[account['name']] = launcher.play('wow', sign_in=None, status=phases[account['name']].append)
@@ -267,6 +267,8 @@ def test_a_launch_waits_until_the_game_before_it_has_logged_on(tmp_path, monkeyp
         wait_until(lambda: phases[MAIN['name']][-1:] == ['Logging in'])
         second.start()
         wait_until(lambda: 'Waiting for another launch' in phases[SECOND['name']])
+        # Another account picked for the next game leaves the waiting launch's account as it was.
+        settings.game_accounts[str(OWNER)] = MAIN['id']
         log_on(runtime.started[0], battlenet)
         # The first game is still connected to Battle.net, so its logon goes on.
         assert [account for account, *_ in runtime.started] == [('WANDERER', 'EU')]
