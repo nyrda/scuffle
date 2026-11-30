@@ -39,10 +39,13 @@ class ShortcutError(OSError):
 def program() -> list[str]:
     """The command that starts this Scuffle, by a path that survives upgrades.
 
-    An AppImage runs from a temporary mount, so its own file is the stable path. A Nix
-    store path changes with every upgrade, so a profile's scuffle that leads to this
-    program is preferred to it.
+    A wrapper that runs Scuffle from an extracted bundle sets SCUFFLE_EXEC to its own
+    path. An AppImage runs from a temporary mount, so its own file is the stable path.
+    A Nix store path changes with every upgrade, so a profile's scuffle that leads to
+    this program is preferred to it.
     """
+    if os.environ.get('SCUFFLE_EXEC'):
+        return [os.environ['SCUFFLE_EXEC']]
     if os.environ.get('APPIMAGE'):
         return [os.environ['APPIMAGE']]
     if getattr(sys, 'frozen', False):

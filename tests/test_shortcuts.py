@@ -30,6 +30,7 @@ def program(tmp_path, monkeypatch):
     monkeypatch.setenv('PATH', os.pathsep.join([str(real.parent), str(profile), os.environ['PATH']]))
     monkeypatch.setattr(sys, 'argv', [str(real), 'play', 'wow', '--shortcut'])
     monkeypatch.delenv('APPIMAGE', raising=False)
+    monkeypatch.delenv('SCUFFLE_EXEC', raising=False)
     return profile / 'scuffle'
 
 
@@ -40,6 +41,10 @@ def test_a_shortcut_runs_the_profiles_scuffle_rather_than_the_store_path(program
     monkeypatch.setenv('APPIMAGE', '/home/me/Apps/Scuffle.AppImage')
     assert shortcuts.shortcut_command('wow', wait=True) == [
         '/home/me/Apps/Scuffle.AppImage', 'play', 'wow', '--shortcut', '--wait']
+    # A package wrapper for an extracted AppImage names itself through SCUFFLE_EXEC.
+    monkeypatch.delenv('APPIMAGE')
+    monkeypatch.setenv('SCUFFLE_EXEC', '/usr/bin/scuffle')
+    assert shortcuts.shortcut_command('wow') == ['/usr/bin/scuffle', 'play', 'wow', '--shortcut']
 
 
 @linux

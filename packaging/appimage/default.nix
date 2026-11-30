@@ -160,9 +160,13 @@ stdenvNoCC.mkDerivation {
     install -Dm755 ${./AppRun} $appdir/AppRun
     install -Dm755 ${./umu-run} $appdir/usr/bin/umu-run
 
-    # The same desktop entry and icon as the Nix package. AppImage tools read them at the top.
+    # The same desktop entry and icons as the Nix package. AppImage tools read them at the top.
     install -Dm644 ${app}/share/applications/scuffle.desktop $appdir/usr/share/applications/scuffle.desktop
     install -Dm644 ${app}/share/icons/hicolor/scalable/apps/scuffle.svg $appdir/usr/share/icons/hicolor/scalable/apps/scuffle.svg
+    for size in 16 22 24; do
+      install -Dm644 ${app}/share/icons/hicolor/''${size}x''${size}/apps/scuffle.svg \
+        $appdir/usr/share/icons/hicolor/''${size}x''${size}/apps/scuffle.svg
+    done
     ln -s usr/share/applications/scuffle.desktop $appdir/scuffle.desktop
     ln -s usr/share/icons/hicolor/scalable/apps/scuffle.svg $appdir/scuffle.svg
     ln -s scuffle.svg $appdir/.DirIcon

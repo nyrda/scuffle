@@ -139,3 +139,127 @@ jobs:
           Get-Content update.txt, errors.txt
           if ($update.ExitCode) { throw 'The update failed' }
           if ((Get-FileHash install/Scuffle/Scuffle.exe).Hash -ne (Get-FileHash expected/Scuffle/Scuffle.exe).Hash) { throw 'The program is not the new release' }
+
+  # Builds and checks both AUR packages (scuffle-bin and scuffle). On a release tag of
+  # nyrda/scuffle it hashes the published GitHub release assets and pushes to the AUR.
+  aur:
+    name: AUR (scuffle and scuffle-bin)
+    needs: [linux, release]
+    if: ${{ !cancelled() && needs.linux.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    steps:
+      - run: |
+          for attempt in 1 2 3; do
+            pacman -Syu --noconfirm --needed git openssh pacman-contrib python && break
+            [[ $attempt == 3 ]] && exit 1
+            sleep $((5 * attempt))
+          done
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: ${{ !(needs.release.result == 'success' && github.repository == 'nyrda/scuffle') }}
+        with:
+          name: Scuffle-AppImage
+          path: /tmp/appimage
+      - name: Fill in the AUR packages
+        env:
+          RELEASE: ${{ needs.release.result == 'success' && github.repository == 'nyrda/scuffle' }}
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          git config --global --add safe.directory '*'
+          sudo -u builder git config --global --add safe.directory '*'
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          mkdir -p /tmp/aur
+          cp -r packaging/aur/scuffle packaging/aur/scuffle-bin /tmp/aur/
+          sed -i "s/^pkgver=.*/pkgver=$version/" /tmp/aur/*/PKGBUILD
+          if [[ $RELEASE != true ]]; then
+            git archive --prefix="scuffle-$version/" HEAD | gzip -n > "/tmp/aur/scuffle/scuffle-$version.tar.gz"
+            cp /tmp/appimage/Scuffle-"$version"-x86_64.AppImage /tmp/aur/scuffle-bin/
+            cp LICENSE "/tmp/aur/scuffle-bin/LICENSE-$version"
+          fi
+          chown -R builder /tmp/aur
+          for dir in /tmp/aur/scuffle /tmp/aur/scuffle-bin; do
+            (cd "$dir" && sudo -u builder updpkgsums)
+          done
+      # scuffle-bin runs without multilib and without mingw-w64-gcc.
+      - name: Build and check scuffle-bin
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          cd /tmp/aur/scuffle-bin
+          sudo -u builder makepkg -si --noconfirm
+          test "$(scuffle --version)" = "scuffle $version"
+          # An inherited APPIMAGE from a parent process must not make Scuffle act like an AppImage.
+          touch /tmp/other.AppImage
+          diag=$(sudo -u builder env APPIMAGE=/tmp/other.AppImage QT_QPA_PLATFORM=offscreen scuffle diagnostics)
+          echo "$diag"
+          grep -q "Scuffle: $version, Python package" <<<"$diag"
+          grep -q "Sign-in: Scuffle's window" <<<"$diag"
+          grep -q "umu-run: umu-launcher" <<<"$diag"
+          grep -qx "Exec=/usr/bin/scuffle" /usr/share/applications/scuffle.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/scuffle.svg
+          for size in 16 22 24; do
+            test -f "/usr/share/icons/hicolor/${size}x${size}/apps/scuffle.svg"
+          done
+          test -f /usr/share/licenses/scuffle-bin/LICENSE
+          sudo -u builder env SCUFFLE_EXEC=/usr/bin/scuffle /opt/scuffle/usr/python/bin/python3.14 -I -B -c \
+            'from scuffle import selfupdate, shortcuts; assert not selfupdate.can_install(); assert shortcuts.program() == ["/usr/bin/scuffle"]'
+          shopt -s nullglob
+          qt=/opt/scuffle/usr/python/lib/python3.14/site-packages/PySide6/Qt
+          wayland=("$qt"/plugins/platforms/libqwayland*.so)
+          test -x "$qt/libexec/QtWebEngineProcess"
+          test -f "$qt/plugins/platforms/libqxcb.so"
+          test "${#wayland[@]}" -gt 0
+          out=$(LD_LIBRARY_PATH="$qt/lib" ldd "$qt/libexec/QtWebEngineProcess" "$qt/plugins/platforms/libqxcb.so" "${wayland[@]}")
+          if grep -q "not found" <<<"$out"; then
+            grep "not found" <<<"$out" >&2
+            exit 1
+          fi
+          pacman -Rns --noconfirm scuffle-bin
+      # scuffle builds from source and needs multilib for umu-launcher.
+      - name: Build and check scuffle
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+          for attempt in 1 2 3; do
+            pacman -Sy --noconfirm && break
+            [[ $attempt == 3 ]] && exit 1
+            sleep $((5 * attempt))
+          done
+          cd /tmp/aur/scuffle
+          sudo -u builder makepkg -si --noconfirm
+          test "$(scuffle --version)" = "scuffle $version"
+          touch /tmp/other.AppImage
+          diag=$(sudo -u builder env APPIMAGE=/tmp/other.AppImage QT_QPA_PLATFORM=offscreen scuffle diagnostics)
+          echo "$diag"
+          grep -q "Scuffle: $version, Python package" <<<"$diag"
+          grep -q "Sign-in: Scuffle's window" <<<"$diag"
+          grep -q "umu-run: umu-launcher" <<<"$diag"
+          test -f /usr/lib/scuffle/wow_auth_bridge.exe
+          grep -qx "Exec=/usr/bin/scuffle" /usr/share/applications/scuffle.desktop
+          test -f /usr/share/icons/hicolor/scalable/apps/scuffle.svg
+          for size in 16 22 24; do
+            test -f "/usr/share/icons/hicolor/${size}x${size}/apps/scuffle.svg"
+          done
+          test -f /usr/share/licenses/scuffle/LICENSE
+          sudo -u builder env SCUFFLE_EXEC=/usr/bin/scuffle python3 -c \
+            'from scuffle import selfupdate, shortcuts; assert not selfupdate.can_install(); assert shortcuts.program() == ["/usr/bin/scuffle"]'
+      - name: Publish to the AUR
+        if: needs.release.result == 'success' && github.repository == 'nyrda/scuffle'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z ${AUR_SSH_PRIVATE_KEY:-} ]]; then
+            echo 'AUR_SSH_PRIVATE_KEY secret is not set' >&2
+            exit 1
+          fi
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          install -o builder -m600 /dev/stdin "$key" <<<"$AUR_SSH_PRIVATE_KEY"
+          runuser -u builder -- env \
+            AUR_SSH_PRIVATE_KEY_FILE="$key" \
+            GITHUB_SHA="$GITHUB_SHA" \
+            GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            packaging/aur/publish.sh /tmp/aur/scuffle /tmp/aur/scuffle-bin

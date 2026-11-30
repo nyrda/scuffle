@@ -200,7 +200,7 @@ def clean_environment() -> dict[str, str]:
     # PyInstaller's variables of this running Scuffle must not reach the new one.
     environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     appdir = environment.get('APPDIR')
-    for name in ['APPDIR', 'APPIMAGE', 'ARGV0', 'OWD', 'SCUFFLE_BRIDGE']:
+    for name in ['APPDIR', 'APPIMAGE', 'ARGV0', 'OWD', 'SCUFFLE_BRIDGE', 'SCUFFLE_EXEC']:
         environment.pop(name, None)
     if appdir:
         environment['PATH'] = os.pathsep.join(part for part in environment.get('PATH', '').split(os.pathsep)

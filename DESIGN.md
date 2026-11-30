@@ -996,6 +996,8 @@ that already runs starts nothing and waits for that game.
 
 The command has to survive upgrades.
 
+- A wrapper around an extracted bundle, such as the `scuffle-bin` AUR package,
+  sets `SCUFFLE_EXEC` to its own path, such as `/usr/bin/scuffle`.
 - Under an AppImage it is `$APPIMAGE`, the image's own file. The program
   itself runs from a temporary mount.
 - The packaged Windows build uses its own `Scuffle.exe`.
