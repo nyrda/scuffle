@@ -6,7 +6,7 @@ still lists the clients. Generated, do not edit.
 
 SNAPSHOT = {
     'format': 1,
-    'checked_at': 1796092599,
+    'checked_at': 1796103296,
     'build': 'PUB-30 5279',
     'installs': {
         'wow': {'uid': 'wow', 'name': 'World of Warcraft', 'kind': 'live', 'product': 'WoW', 'deprecated': False, 'modes': []},
