@@ -1698,7 +1698,7 @@ def test_diagnostics_copy_a_report_and_open_the_proton_log_once_there_is_one(qt,
         page.show_section('diagnostics')
         assert page.open_logs.isEnabled()
         page.open_logs.click()
-        assert opened == [str(log_dir())]
+        assert [Path(p) for p in opened] == [log_dir()]
     qt.clipboard().setText('')
     page.copy_button.setFocus()
     QTest.keyClick(page.copy_button, Qt.Key_Space)
@@ -2041,7 +2041,7 @@ def test_a_new_version_is_announced_once_also_after_a_restart(qt, window, tmp_pa
         restarted.close()
 
 
-OUTPUT = ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
+OUTPUT = '' if sys.platform == 'win32' else ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
 
 
 @pytest.mark.parametrize('exit_code, report, force, bridge, expected', [
