@@ -462,15 +462,21 @@ def test_a_locked_test_client_keeps_its_own_choice_through_other_changes(qt, win
     assert 'wow_classic_era_ptr' in window.client_list.rows
 
 
+def test_a_first_start_opens_on_forever_listed_first(qt, window):
+    headings = [heading.text() for _, heading in window.client_list.headings]
+    assert headings == ['FOREVER', 'RETAIL', 'CLASSIC']
+    assert list(window.client_list.rows)[0] == 'wowf' and window.selected() == 'wowf'
+
+
 def test_home_in_the_client_list_goes_to_the_first_client(qt, window):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    window.client_list.select('wowf')
+    window.client_list.select('wow_classic_era')
     window.client_list.setFocus()
     QTest.keyClick(window.client_list, Qt.Key_Home)
-    assert window.selected() == 'wow'
+    assert window.selected() == 'wowf'
     QTest.keyClick(window.client_list, Qt.Key_Down)
-    assert window.selected() != 'wow' and window.client_list.currentItem().data(Qt.UserRole)
+    assert window.selected() != 'wowf' and window.client_list.currentItem().data(Qt.UserRole)
 
 
 def test_a_queued_client_names_the_job_right_before_it(qt, window, tmp_path):

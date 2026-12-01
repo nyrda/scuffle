@@ -219,7 +219,7 @@ class ClientList(QListWidget):
         self.clear()
         self.rows = {}
         self.headings: list[tuple[QListWidgetItem, QLabel]] = []
-        for family in FAMILY_NAMES:
+        for family in catalog.FAMILIES:
             members = [c for c in clients if c.family == family]
             if not members:
                 continue

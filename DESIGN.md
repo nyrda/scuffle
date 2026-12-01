@@ -185,6 +185,10 @@ order, whether a build that is not live is a test or an other client, the mode
 ids settings and shortcuts store, and Classic Era's modes for the Era PTR, which
 the catalog lists without them.
 
+The preferred order puts Forever first, as the game most people play, then
+Retail and the Classic clients. Forever's family leads the selector, and a first
+start opens on Forever.
+
 Known clients keep Scuffle's names. Battle.net's are no clearer for them, and
 several would go out of date: Classic Era is "World of Warcraft Classic", which
 does not tell it from the other Classic clients, the PTRs are named after the

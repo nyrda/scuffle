@@ -19,7 +19,7 @@ import re
 
 LIVE, TEST, OTHER = 'live', 'test', 'other'
 CATEGORIES = (LIVE, TEST, OTHER)
-FAMILIES = ('retail', 'classic', 'forever')     # the selector's order
+FAMILIES = ('forever', 'retail', 'classic')     # the selector's order
 PRODUCT = re.compile(r'wow[a-z0-9_]{0,40}')
 
 
@@ -92,9 +92,11 @@ MODE_NAMES = {'wow_classic_era_base': ('era', 'Era'), 'wow_classic_era_hardcore'
 # Battle.net's product a type belongs to, for a client Scuffle does not know.
 PRODUCT_FAMILIES = {'WoWC': 'classic', 'WoWF': 'forever'}
 
-# In the preferred order. Live and test clients here are trusted to be public, so
-# discovery does not check them. Other clients are listed once discovery finds them public.
+# In the preferred order, Forever first as the game most people play. Live and test clients
+# here are trusted to be public, so discovery does not check them. Other clients are listed
+# once discovery finds them public.
 KNOWN = {
+    'wowf': Known('Forever', 'forever', blurb='World of Warcraft: Forever.'),
     'wow': Known('World of Warcraft', 'retail', blurb='The current expansion of World of Warcraft.'),
     'wow_classic': Known('Mists of Pandaria Classic', 'classic',
                          blurb='Classic progression realms, a step behind the current expansion.'),
@@ -102,7 +104,7 @@ KNOWN = {
                              blurb='The Burning Crusade on fresh anniversary realms.'),
     'wow_classic_era': Known('Classic Era', 'classic', modes=ERA_MODES,
                              blurb='The original game, with Hardcore and Season of Discovery realms.'),
-    'wowf': Known('Forever', 'forever', blurb='World of Warcraft: Forever.'),
+    'wow_classic_beta': Known('Forever Beta', 'forever', TEST, 'wowf', 'Beta of World of Warcraft: Forever.'),
     'wowt': Known('Retail PTR', 'retail', TEST, 'wow', 'Test realm for the next retail patch.'),
     'wowxptr': Known('Retail PTR 2', 'retail', TEST, 'wow', 'A second retail test realm, used for larger changes.'),
     'wow_beta': Known('Retail Beta', 'retail', TEST, 'wow', 'Beta of the next retail expansion.'),
@@ -110,7 +112,6 @@ KNOWN = {
                              'Test realm for the next Classic patch.'),
     'wow_classic_era_ptr': Known('Classic Era PTR', 'classic', TEST, 'wow_classic_era',
                                  'Test realm for Classic Era and its seasons.', ERA_MODES),
-    'wow_classic_beta': Known('Forever Beta', 'forever', TEST, 'wowf', 'Beta of World of Warcraft: Forever.'),
     'wowlivetest': Known('Dark Realm Test', 'retail', OTHER, 'wow',
                          'Blizzard\'s Dark Realm test build. It was last published for Dragonflight.'),
     'wowe1': Known('Retail Event', 'retail', OTHER, 'wow', 'A retail event build. It was last published for Shadowlands.'),

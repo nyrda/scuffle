@@ -67,7 +67,7 @@ class Settings:
     skipped_self_update: str = ''     # the release the user chose to skip
     announced_self_update: str = ''   # the release a desktop notification already told about
     proton: str = ''                  # Linux only, empty means the newest found
-    selected: str = 'wow'
+    selected: str = 'wowf'           # the client a first start opens on
     modes: dict[str, str] = field(default_factory=dict)
     last_played: dict[str, int] = field(default_factory=dict)   # client -> Unix time
     # Battle.net login -> the id of the WoW account the game starts with. Without one the game asks.
