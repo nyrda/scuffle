@@ -93,7 +93,10 @@ def remove_tree(path: Path) -> bool:
     if not path.exists():
         return True
     try:
-        shutil.rmtree(path, onexc=retry)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=retry)
+        else:
+            shutil.rmtree(path, onerror=lambda fn, name, info: retry(fn, name, info[1]))
     except (OSError, TypeError):
         return False
     system.sync_directory(path.parent)
@@ -507,6 +510,9 @@ class Library:
         for code in self.installed():
             if self.running(code):
                 raise LibraryError(f'Close {catalog.get(code).label} before cleaning up')
+            if not (self.client_dir(code) / 'plan.sqlite').is_file():
+                name = catalog.get(code).label if catalog.is_product(code) else code
+                raise LibraryError(f'{name} is missing its install plan. Verify or repair it before cleaning up')
         live = self.state_dir / 'live.sqlite'
         live.unlink(missing_ok=True)
         # URI mode lets the plans attach read-only.

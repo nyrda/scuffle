@@ -1,11 +1,13 @@
 /* Windowless DPAPI and game-start bridge for the native Linux launcher. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #include <wincrypt.h>
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <wchar.h>
 #include <fcntl.h>
 #include <io.h>
 #include <time.h>
@@ -18,22 +20,23 @@ static BYTE entropy_bytes[16] = {
 
 /* Append one argument to a Windows command line. Scuffle passes only plain
  * launch switches, so an argument containing a quote is rejected. */
-static int append_argument(WCHAR *command, size_t capacity, const char *argument) {
-    WCHAR wide[1024];
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, argument, -1, wide, 1024)) return 0;
-    if (wcschr(wide, L'"')) return 0;
+static int append_argument(WCHAR *command, size_t capacity, const WCHAR *argument) {
+    if (wcslen(argument) >= 1024 || wcschr(argument, L'"')) return 0;
     size_t used = wcslen(command);
-    int quoted = wcschr(wide, L' ') != NULL;
-    int written = swprintf(command + used, capacity - used, quoted ? L" \"%ls\"" : L" %ls", wide);
+    int quoted = wcschr(argument, L' ') != NULL;
+    int written = swprintf(command + used, capacity - used, quoted ? L" \"%ls\"" : L" %ls", argument);
     return written >= 0;
 }
 
-/* A registry text value Scuffle passes, such as a WoW account name: printable ASCII. */
-static int plain_value(const char *value, size_t limit) {
-    size_t length = strlen(value);
+/* Copy a printable ASCII wide argument into an ANSI buffer, such as a WoW account name. */
+static int copy_ascii(const WCHAR *value, char *out, size_t limit) {
+    size_t length = wcslen(value);
     if (!length || length > limit) return 0;
-    for (size_t i = 0; i < length; i++)
-        if ((unsigned char)value[i] < 32 || (unsigned char)value[i] >= 127) return 0;
+    for (size_t i = 0; i < length; i++) {
+        if (value[i] < 32 || value[i] >= 127) return 0;
+        out[i] = (char)value[i];
+    }
+    out[length] = '\0';
     return 1;
 }
 
@@ -45,15 +48,15 @@ static int region_code(const char *value) {
  * registry key, start the game, acknowledge it in ack_file, and wait for it so
  * that UMU keeps tracking the game's runtime. game_account and region name the
  * WoW account to start with. Without them the game asks. */
-static int launch_protected(const char *token_file, const char *ack_file, const char *game_account,
-                            const char *region, const char *executable,
-                            int argument_count, char **arguments) {
+static int launch_protected(const WCHAR *token_file, const WCHAR *ack_file, const char *game_account,
+                            const char *region, const WCHAR *executable,
+                            int argument_count, WCHAR **arguments) {
     BYTE buffer[8192];
     DWORD size;
     HKEY key = NULL;
     DATA_BLOB plain = {0}, entropy = {16, entropy_bytes};
     int result = 1;
-    FILE *file = fopen(token_file, "rb");
+    FILE *file = _wfopen(token_file, L"rb");
     if (!file) goto done;
     size = (DWORD)fread(buffer, 1, sizeof(buffer), file);
     int extra = fgetc(file) != EOF;
@@ -89,8 +92,8 @@ static int launch_protected(const char *token_file, const char *ack_file, const 
     }
     if (RegFlushKey(key)) goto done;
     WCHAR game_path[32768], directory[32768], command[32768];
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-        executable, -1, game_path, 32000)) goto done;
+    if (wcslen(executable) >= 32000) goto done;
+    wcscpy(game_path, executable);
     wcscpy(directory, game_path);
     WCHAR *separator = wcsrchr(directory, L'\\');
     if (!separator) goto done;
@@ -113,7 +116,7 @@ static int launch_protected(const char *token_file, const char *ack_file, const 
         NULL, NULL, TRUE, DETACHED_PROCESS, NULL, directory,
         &startup, &child)) { CloseHandle(null_io); goto done; }
     CloseHandle(null_io);
-    file = fopen(ack_file, "wbx");
+    file = _wfopen(ack_file, L"wbx");
     if (file) {
         fprintf(file, "{\"game_started\":true,\"windows_pid\":%lu}\n", child.dwProcessId);
         fclose(file);
@@ -128,12 +131,13 @@ static int launch_protected(const char *token_file, const char *ack_file, const 
     /* A windowed program's output reaches no log under Wine, so the code goes to a file beside the ack. */
     DWORD exit_code = 0;
     if (GetExitCodeProcess(child.hProcess, &exit_code)) {
-        char exit_file[1024];
-        snprintf(exit_file, sizeof(exit_file), "%s.exit", ack_file);
-        FILE *exit_out = fopen(exit_file, "wb");
-        if (exit_out) {
-            fprintf(exit_out, "scuffle-bridge: game exited with code 0x%08lx\n", (unsigned long)exit_code);
-            fclose(exit_out);
+        WCHAR exit_file[32768];
+        if (swprintf(exit_file, 32768, L"%ls.exit", ack_file) >= 0) {
+            FILE *exit_out = _wfopen(exit_file, L"wb");
+            if (exit_out) {
+                fprintf(exit_out, "scuffle-bridge: game exited with code 0x%08lx\n", (unsigned long)exit_code);
+                fclose(exit_out);
+            }
         }
     }
     CloseHandle(child.hThread);
@@ -175,11 +179,10 @@ static int file_identity(const WCHAR *path, BY_HANDLE_FILE_INFORMATION *info) {
  * does, or end them at once with force. Only that very file counts, since
  * several clients name their executable Wow.exe. Exit 0 when one was asked or
  * ended, 3 when one runs without a window to ask, and 4 when none runs. */
-static int close_game(const char *executable, int force) {
-    WCHAR wanted[32768], found_path[32768];
+static int close_game(const WCHAR *executable, int force) {
+    WCHAR found_path[32768];
     BY_HANDLE_FILE_INFORMATION target, found;
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, executable, -1, wanted, 32000)) return 2;
-    if (!file_identity(wanted, &target)) return 4;
+    if (!file_identity(executable, &target)) return 4;
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return 2;
     PROCESSENTRY32W entry = {.dwSize = sizeof(entry)};
@@ -240,23 +243,35 @@ static int opted_in(void) {
     return value && strcmp(value, "1") == 0;
 }
 
-int main(int argc, char **argv) {
+int main(void) {
     /* Refuse accidental invocation outside the launcher's captured pipes. */
     if (!opted_in()) return 2;
+    int argc = 0;
+    WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 2;
+    int code = 2;
     /* --launch-protected-file <token> <ack> [--game-account <name> <region>]
      *     <executable> [game arguments...] */
-    if (argc >= 5 && strcmp(argv[1], "--launch-protected-file") == 0) {
-        if (strcmp(argv[4], "--game-account") != 0)
-            return launch_protected(argv[2], argv[3], NULL, NULL, argv[4], argc - 5, argv + 5);
-        if (argc < 8 || !plain_value(argv[5], 64) || !region_code(argv[6])) return 2;
-        return launch_protected(argv[2], argv[3], argv[5], argv[6], argv[7], argc - 8, argv + 8);
+    if (argc >= 5 && wcscmp(argv[1], L"--launch-protected-file") == 0) {
+        if (wcscmp(argv[4], L"--game-account") != 0) {
+            code = launch_protected(argv[2], argv[3], NULL, NULL, argv[4], argc - 5, argv + 5);
+        } else if (argc >= 8) {
+            char game_account[65], region[8];
+            if (copy_ascii(argv[5], game_account, 64) && copy_ascii(argv[6], region, 4) && region_code(region))
+                code = launch_protected(argv[2], argv[3], game_account, region, argv[7], argc - 8, argv + 8);
+        }
+    } else if (argc == 3 && wcscmp(argv[1], L"--close-game") == 0) {
+        /* --close-game <executable> [--force] */
+        code = close_game(argv[2], 0);
+    } else if (argc == 4 && wcscmp(argv[1], L"--close-game") == 0 && wcscmp(argv[3], L"--force") == 0) {
+        code = close_game(argv[2], 1);
+    } else if (argc == 2 && wcscmp(argv[1], L"--protect-auth-stdin") == 0) {
+        code = pipe_dpapi(1);
+    } else if (argc == 2 && wcscmp(argv[1], L"--pipe-device") == 0) {
+        code = pipe_device();
+    } else if (argc == 2 && wcscmp(argv[1], L"--unprotect-auth-stdin") == 0) {
+        code = pipe_dpapi(0);
     }
-    /* --close-game <executable> [--force] */
-    if (argc == 3 && strcmp(argv[1], "--close-game") == 0) return close_game(argv[2], 0);
-    if (argc == 4 && strcmp(argv[1], "--close-game") == 0 && strcmp(argv[3], "--force") == 0)
-        return close_game(argv[2], 1);
-    if (argc == 2 && strcmp(argv[1], "--protect-auth-stdin") == 0) return pipe_dpapi(1);
-    if (argc == 2 && strcmp(argv[1], "--pipe-device") == 0) return pipe_device();
-    if (argc == 2 && strcmp(argv[1], "--unprotect-auth-stdin") == 0) return pipe_dpapi(0);
-    return 2;
+    LocalFree(argv);
+    return code;
 }

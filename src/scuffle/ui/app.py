@@ -53,6 +53,7 @@ class Bus(QObject):
     job_changed = Signal(object)
     sign_in_requested = Signal(str, object)     # the address, and the browser session kept for the account
     updates_checked = Signal(dict)
+    game_started = Signal(str, object)   # client, Unix time started (keeps settings mutation on the UI thread)
     launch_phase = Signal(str, str)      # client, phase text
     self_update_found = Signal(object)   # a newer release of Scuffle, or None
     self_update_progress = Signal(int, int)
@@ -99,13 +100,15 @@ class MainWindow(QMainWindow):
         self._sign_in_done = threading.Event()
         self._signing_in = False
         self._runs: dict[str, tuple] = {}     # client -> its job and the status it last reported
+        self._runs_lock = threading.Lock()
         self.forced: set[str] = set()         # clients force quit since they started
         self._quitting = self._in_tray = False
         self.bus.job_changed.connect(self.on_job)
-        self.bus.download_finished.connect(self.on_download_finished)
+        self.bus.download_finished.connect(self.on_download_finished, Qt.ConnectionType.QueuedConnection)
         self.bus.game_exited.connect(self.on_game_exited)
         self.bus.sign_in_requested.connect(self.on_sign_in_requested)
         self.bus.updates_checked.connect(self.on_updates)
+        self.bus.game_started.connect(self.on_game_started)
         self.bus.launch_phase.connect(self.on_phase)
         self.bus.self_update_found.connect(self.on_self_update_found)
         self.bus.self_update_progress.connect(self.on_self_update_progress)
@@ -240,6 +243,7 @@ class MainWindow(QMainWindow):
         self.messages: dict[str, tuple] = {}      # client, or '' for everything, -> banner arguments
         self.client_page.banner.dismissed.connect(self.dismiss_notice)
         self.tray = Tray(self)
+        self.tray.menu.aboutToShow.connect(self.refresh_tray)
         self.tray.show_window.connect(self.show_window)
         self.tray.pause_all.connect(lambda: self.downloads and self.downloads.pause_all())
         self.tray.resume_all.connect(lambda: self.downloads and self.downloads.resume_all())
@@ -277,11 +281,15 @@ class MainWindow(QMainWindow):
             self.startup_notices.append((
                 lambda: not self.library, 'Choose an installation folder before installing a client.', 'info',
                 'Choose folder', lambda: (self.open_settings(), self.open_folder_picker(str(Path.home())))))
+        if not system.WINDOWS and not self.unseen and not self.has_proton():
+            self.startup_notices.append((
+                lambda: not self.has_proton(),
+                'No Proton build was found. Install Proton in Steam or GE-Proton with ProtonUp-Qt or ProtonPlus.',
+                'info', 'Launch settings', lambda: self.open_settings('launch')))
         self.client_page.banner.dismissed.connect(self.next_startup_notice)
-        self.next_startup_notice()
-        timer = QTimer(self)
-        timer.timeout.connect(self.refresh)
-        timer.start(1000)
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.timeout.connect(self._tick)
+        self.refresh_timer.start(1000)
         self._shift_held = False
         self.shift_timer = QTimer(self)
         self.shift_timer.timeout.connect(self.watch_shift)
@@ -291,7 +299,43 @@ class MainWindow(QMainWindow):
         self.check_self_update()
         self.refresh_self_update()
         self.update_timer.start(CHECK_INTERVAL * 1000)
+        self.next_startup_notice()
 
+    def has_proton(self) -> bool:
+        from ..runtime.proton import find_protons, is_proton
+        if self.settings.proton and is_proton(Path(self.settings.proton)):
+            return True
+        return bool(find_protons())
+
+    def _is_idle(self) -> bool:
+        """Whether the window is hidden in the tray with nothing active that needs 1-second updates."""
+        if not self._in_tray:
+            return False
+        if self.phases or self._running or self.closing or self.waiters \
+                or self.self_state in {'waiting', 'downloading'}:
+            return False
+        if self.downloads and (bool(self.downloads.moving and self.downloads.moving.active)
+                               or any(j.status in {RUNNING, QUEUED} or (j.status == PAUSED and j.held)
+                                      for j in self.downloads.jobs)):
+            return False
+        return True
+
+    def _sync_timer(self) -> None:
+        if not hasattr(self, 'refresh_timer'):
+            return
+        wanted = 60_000 if self._is_idle() else 1000
+        if self.refresh_timer.interval() != wanted:
+            self.refresh_timer.setInterval(wanted)
+
+    def _tick(self) -> None:
+        if self._is_idle():
+            self.refresh_tray()
+            self._sync_timer()
+            return
+        self.refresh()
+
+    def on_game_started(self, code: str, started: int) -> None:
+        self.settings.last_played[code] = started
 
     def open_library(self):
         if not self.settings.root:
@@ -593,9 +637,15 @@ class MainWindow(QMainWindow):
             return 'Update available', 'attention'
         return 'Ready', 'good'
 
-    def free_space(self) -> int:
+    def free_space(self) -> int | None:
         root = self.library.root
-        return shutil.disk_usage(root if root.exists() else root.parent).free
+        for candidate in (root, root.parent):
+            if candidate.exists():
+                try:
+                    return shutil.disk_usage(candidate).free
+                except OSError:
+                    return None
+        return None
 
     def facts(self, code: str) -> list[tuple[str, str]]:
         state = self.library.state(code) if self.library else None
@@ -666,6 +716,7 @@ class MainWindow(QMainWindow):
         if code is None:
             self.client_page.show_empty()
             self.update_tab_order()
+            self._sync_timer()
             return
         self.refresh_client(code)
         if self.stack.currentWidget() is self.uninstall_page:
@@ -673,6 +724,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is self.import_page:
             self.import_page.set_blocked({c: r for c in self.import_codes() if (r := self.import_reason(c))})
         self.update_tab_order()
+        self._sync_timer()
 
     def update_tab_order(self):
         """Tab follows the reading order: the list, the page, the sidebar footer, then the bar."""
@@ -872,6 +924,7 @@ class MainWindow(QMainWindow):
         self.queue_page.show_jobs(jobs, {j.client: catalog.get(j.client).label for j in jobs})
         if self.stack.currentWidget() is self.queue_page:
             self.update_tab_order()
+        self._sync_timer()
 
     # Messages
 
@@ -1440,7 +1493,7 @@ class MainWindow(QMainWindow):
                                                status=lambda text: post(self.bus.launch_phase, code, text))
                 started = process.started      # the game's start, before it logged on
                 # Before Running, which can end a shortcut's process and save the settings.
-                self.settings.last_played[code] = int(started)
+                post(self.bus.game_started, code, int(started))
                 post(self.bus.launch_phase, code, 'Running')
                 events.log.info('%s is running', code)
                 process.wait()
@@ -1522,7 +1575,6 @@ class MainWindow(QMainWindow):
         """Sign in to a Battle.net account through the browser. A second one is added and becomes active."""
         if not self.can_sign_in():
             return
-        launcher = self.launcher()
         state = self.library.state(self.library.installed()[0])
         version = int(state['version'].rsplit('.', 1)[-1])
         self._signing_in = True
@@ -1530,6 +1582,7 @@ class MainWindow(QMainWindow):
 
         def work():
             try:
+                launcher = self.launcher()
                 launcher.sign_in(version, self.request_sign_in)
                 post(self.bus.task_finished, '', '')
             except Exception as error:
@@ -2016,7 +2069,10 @@ class MainWindow(QMainWindow):
         if changed and not self.folder_lock():
             self.open_library()
             self.measure_storage()
-            self.clear_notice('')
+            current = self.messages.get('')
+            if current and current[0] == 'Choose an installation folder before installing a client.':
+                self.clear_notice('')
+                self.next_startup_notice()
         if self.settings.region != self._catalog_region:
             # Versions differ by region. The cached list for it shows until it is checked.
             self._catalog_region = self.settings.region
@@ -2091,6 +2147,7 @@ class MainWindow(QMainWindow):
         self._in_tray = True
         self.hide()
         self.tray_check.start()
+        self._sync_timer()
 
     def show_window(self):
         QApplication.setQuitOnLastWindowClosed(True)
@@ -2099,6 +2156,7 @@ class MainWindow(QMainWindow):
         self.showNormal() if self.isMinimized() else self.show()
         self.raise_()
         self.activateWindow()
+        self.refresh()
 
     def check_tray(self):
         # A start at sign-in can come before the tray bar, which gets a moment to appear.
@@ -2326,10 +2384,12 @@ class MainWindow(QMainWindow):
 
     def watch_run(self, job: Job):
         """Runs on the thread that changed the job. Only a run's end counts, not a failure removed later."""
-        before = self._runs.get(job.client)
-        status = job.status
-        self._runs[job.client] = (job, status)
-        if status in (DONE, FAILED) and before and before[0] is job and before[1] == RUNNING:
+        with self._runs_lock:
+            before = self._runs.get(job.client)
+            status = job.status
+            self._runs[job.client] = (job, status)
+            finished = status in (DONE, FAILED) and before and before[0] is job and before[1] == RUNNING
+        if finished:
             post(self.bus.download_finished, job, status)
 
     def on_download_finished(self, job: Job, status: str):
@@ -2387,7 +2447,8 @@ class MainWindow(QMainWindow):
         detail = ('Its crash report is in the Errors folder of its game folder.' if crash_report else
                   f'It ended with signal {-exit_code}.' if exit_code < 0 else
                   f'It exited with code {events.exit_text(exit_code)}.')
-        detail += ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
+        if not system.WINDOWS:
+            detail += ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
         self.tell(code, f'{catalog.get(code).label} quit unexpectedly', detail)
 
 

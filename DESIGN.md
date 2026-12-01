@@ -392,7 +392,9 @@ locations in all.
 An import is an install job with a seed source. `downloads.json` keeps the
 source's path and the choice to copy settings, so a paused or restored import
 seeds again from the same folder. Trying a failed import again keeps both.
-Before the job takes the library lock it checks that the source still has
+When `.build.info` records a known region in its `Branch` column (preferring
+an active row), the import shows and uses that region before falling back to
+the region in settings. Before the job takes the library lock it checks that the source still has
 `.build.info`, `Data` and CASC indexes. A source on a disconnected drive fails
 the job with that reason before anything is read or planned. A source that
 disappears while it is read makes the seed skip the missing objects, and the
@@ -823,7 +825,12 @@ Going back to an older Scuffle afterwards needs a new sign-in.
 | Registry | the prefix's `HKCU` | the user's `HKCU` |
 
 The bridge does DPAPI protection, the device fingerprint, the registry write
-and the game start.
+and the game start. Proton discovery scans native, Flatpak and Snap Steam
+(including extra libraries from `libraryfolders.vdf` and
+`STEAM_EXTRA_COMPAT_TOOLS_PATHS`), Heroic, Lutris, Bottles and
+`~/.local/share/umu/compatibilitytools`. When no Proton build is found at
+startup, the window queues an informational banner pointing at
+**Settings › Launch**.
 
 On Linux every running game shares one pressure-vessel container, so the prefix
 has one `wineserver`. Each `wineserver` keeps the registry in memory and writes
@@ -893,7 +900,7 @@ from an earlier window, counts too. A worker lists the processes at most every
 ## Linux packaging
 
 Linux has two packages. The Nix package wraps the app with `SCUFFLE_BRIDGE`,
-`umu-launcher` and `util-linux` from nixpkgs. The AppImage is for distributions
+`umu-launcher`, `util-linux` and `steam-run-free` from nixpkgs. The AppImage is for distributions
 without Nix and is built by the same flake, `nix build .#appimage`.
 
 The AppImage holds nothing from the Nix store. Its parts are prebuilt for
@@ -1121,7 +1128,8 @@ the platform's data directory with owner-only permissions and DPAPI protection.
 The settings file is written under a lock, since the window and a move on the
 download worker can save at once. The settings page changes the folder only
 through Choose…, never from its field, so an older field cannot undo a move.
-Settings include the installation folder, region, locale, bandwidth limit, the
+Settings include the installation folder, region (inferred from the system
+timezone on first start when no `settings.json` exists yet), locale, bandwidth limit, the
 clients listed, the consent to automatic updates, each client's launch options
 and, on Linux, the Proton build with its launch options. `extra_clients` holds the test and other clients chosen
 for the list, `hidden_clients` the clients left out of it, live ones too, and
@@ -1316,7 +1324,7 @@ What counts:
 | A new version | the update check. `announced_updates` in the settings keeps the last version announced per client, so each version is announced once, also across restarts. A client that updates automatically is not announced. Without consent the notification has the buttons **Update now** and **Always update automatically** |
 | An automatic update finished | as a finished download, titled with the version it reached |
 | A start that failed, or a needed update | the same results the window's banner shows. They matter for a start from the tray |
-| A crash | a file in the game folder's `Errors` folder newer than the start, or, on Windows, a non-zero exit code. On Linux the bridge returns 0 after any game exit, so only the crash report counts there. A Force quit is never a crash |
+| A crash | a file in the game folder's `Errors` folder newer than the start, or a non-zero exit code from the game (written by the bridge on Linux, or read from the game process on Windows). A Force quit is never a crash |
 
 ### Tray
 
@@ -1331,7 +1339,10 @@ starting or running, and during a sign-in, when the window locks the other
 clients too. A sign-in started from the tray shows the window.
 
 With `keep_in_tray`, closing the window hides it while the tray is available.
-Downloads and games carry on. A hidden window turns off quitting on the last
+Downloads and games carry on. While hidden and completely idle, the window slows
+its refresh timer from 1 second to 60 seconds and updates the tray menu on
+`aboutToShow`, returning to 1 second as soon as work starts or the window opens.
+A hidden window turns off quitting on the last
 closed window, so a closing menu cannot end the process. A timer checks the
 tray every 5 seconds while the window is hidden and shows the window when the
 tray went away, so there is never a process the user cannot reach. Quit in the

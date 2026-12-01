@@ -373,9 +373,10 @@ class Banner(QFrame):
         self.dismissed.emit()
 
     def _run(self):
+        callback = self._callback
         self._dismiss()
-        if self._callback:
-            self._callback()
+        if callback:
+            callback()
 
 
 class FactsCard(QFrame):
@@ -480,11 +481,15 @@ class StorageCard(QFrame):
         self.shown: list = []
         self.widgets: list[QWidget] = []
 
-    def show_storage(self, root: str, stored: int, clients: list, free: int, measuring: bool = False) -> None:
+    def show_storage(self, root: str, stored: int, clients: list, free: int | None, measuring: bool = False) -> None:
         """clients holds (catalog.Client, bytes it needs) for each installed client."""
-        total = stored + free
-        self.bar.setValue(int(stored / total * 1000) if total else 0)
-        self.free.setText(f'{size_text(free)} free')
+        if free is None:
+            self.bar.setValue(0)
+            self.free.setText('Drive unavailable')
+        else:
+            total = stored + free
+            self.bar.setValue(int(stored / total * 1000) if total else 0)
+            self.free.setText(f'{size_text(free)} free')
         needed = sum(size for _, size in clients)
         if clients:
             text = f'{size_text(stored)} used'

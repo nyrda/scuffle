@@ -59,6 +59,7 @@ def private_folders(tmp_path, monkeypatch):
     for name in FOLDERS:
         monkeypatch.setenv(name, str(tmp_path / 'home' / name.lower()))
     monkeypatch.setenv('DBUS_SESSION_BUS_ADDRESS', NO_BUS)
+    monkeypatch.setenv('TZ', 'UTC')
 
 
 LOOPBACK_NAMES = {'localhost', '127.0.0.1', '::1'}

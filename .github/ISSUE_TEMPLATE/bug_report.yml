@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a problem with installing, updating, signing in or launching
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste the output of Settings > Diagnostics > Copy diagnostics (or `scuffle diagnostics`). Credentials, account names and your home path are already removed.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: Optional lines from `scuffle.log` or the client's run log under Settings > Diagnostics > Open logs folder. Raw log files are not automatically redacted, so remove your user name or local paths before pasting.
+      render: text
+    validations:
+      required: false

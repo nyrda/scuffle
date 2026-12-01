@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -15,22 +16,71 @@ MEGABYTE = 1_000_000      # speed limits are in decimal MB/s, like every size an
 RETRY_AFTER = 3 * 3600    # seconds before an automatic update that failed is tried again for the same version
 
 
+_US_ASIA_ZONES = {
+    'Asia/Bangkok', 'Asia/Brunei', 'Asia/Ho_Chi_Minh', 'Asia/Jakarta', 'Asia/Jayapura',
+    'Asia/Kuala_Lumpur', 'Asia/Kuching', 'Asia/Makassar', 'Asia/Manila', 'Asia/Phnom_Penh',
+    'Asia/Pontianak', 'Asia/Saigon', 'Asia/Singapore', 'Asia/Tokyo', 'Asia/Vientiane',
+    'Asia/Yangon', 'Japan',
+}
+_EU_ASIA_ZONES = {
+    'Asia/Anadyr', 'Asia/Barnaul', 'Asia/Chita', 'Asia/Irkutsk', 'Asia/Kamchatka',
+    'Asia/Khandyga', 'Asia/Krasnoyarsk', 'Asia/Magadan', 'Asia/Novokuznetsk', 'Asia/Novosibirsk',
+    'Asia/Omsk', 'Asia/Sakhalin', 'Asia/Srednekolymsk', 'Asia/Tomsk', 'Asia/Ust-Nera',
+    'Asia/Vladivostok', 'Asia/Yakutsk', 'Asia/Yekaterinburg',
+}
+_UTC_ZONES = {'UTC', 'GMT', 'UCT', 'Universal', 'Zulu', 'Etc/UTC', 'Etc/GMT', 'Etc/GMT+0', 'Etc/GMT-0', 'Etc/GMT0', 'Etc/UCT'}
+
+
+def default_region() -> str:
+    """Best-guess Battle.net region for a first start, from the system timezone."""
+    tz = os.environ.get('TZ', '').lstrip(':')
+    if not tz or tz == '/etc/localtime':
+        tz = ''
+        try:
+            target = os.readlink('/etc/localtime')
+            if 'zoneinfo/' in target:
+                tz = target.split('zoneinfo/', 1)[1]
+        except OSError:
+            pass
+    if tz:
+        if tz.startswith(('America/', 'US/', 'Canada/', 'Brazil/', 'Mexico/', 'Pacific/', 'Australia/')) \
+                or tz in _US_ASIA_ZONES:
+            return 'us'
+        if tz in {'Asia/Seoul', 'ROK'}:
+            return 'kr'
+        if tz in {'Asia/Taipei', 'ROC', 'Asia/Hong_Kong', 'Asia/Macau'}:
+            return 'tw'
+        if tz in _UTC_ZONES or tz in _EU_ASIA_ZONES \
+                or tz.startswith(('Europe/', 'Africa/', 'Atlantic/')):
+            return 'eu'
+    offset = datetime.now().astimezone().utcoffset()
+    if offset is not None:
+        hours = offset.total_seconds() / 3600
+        if hours <= -3 or hours >= 10:
+            return 'us'
+        if hours == 9:
+            return 'kr'
+        if hours == 8:
+            return 'tw'
+    return 'eu'
+
+
 def config_dir() -> Path:
     if system.WINDOWS:
-        return Path(os.environ.get('APPDATA', Path.home() / 'AppData/Roaming')) / 'Scuffle'
-    return Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'scuffle'
+        return Path(os.environ.get('APPDATA') or Path.home() / 'AppData/Roaming') / 'Scuffle'
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'scuffle'
 
 
 def data_dir() -> Path:
     if system.WINDOWS:
-        return Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')) / 'Scuffle'
-    return Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share')) / 'scuffle'
+        return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'Scuffle'
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'scuffle'
 
 
 def cache_dir() -> Path:
     if system.WINDOWS:
         return data_dir() / 'cache'
-    return Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'scuffle'
+    return Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'scuffle'
 
 
 REGIONS = {'eu': 'Europe', 'us': 'Americas', 'kr': 'Korea', 'tw': 'Taiwan'}
@@ -95,7 +145,7 @@ class Settings:
         try:
             data = json.loads(cls.path().read_text())
         except FileNotFoundError:
-            return cls()
+            return cls(region=default_region())
         if 'show_test_clients' in data and 'extra_clients' not in data:
             # Earlier versions had one switch for every test client.
             data['extra_clients'] = [c.code for c in catalog.clients() if c.test] if data['show_test_clients'] else []

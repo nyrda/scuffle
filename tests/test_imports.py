@@ -179,3 +179,32 @@ def test_copying_settings_never_writes_through_a_link_in_the_target(tmp_path):
     (target / 'wtf').symlink_to(elsewhere, target_is_directory=True)
     result = imports.copy_settings(source, target)
     assert os.listdir(elsewhere) == [] and result['copied'] == 0
+
+
+def test_inspect_reads_regions_from_build_info_and_client_region_maps_them(tmp_path):
+    source = tmp_path / 'World of Warcraft'
+    (source / 'Data/data').mkdir(parents=True)
+    (source / 'Data/data/0000000001.idx').write_bytes(b'x')
+    (source / '_retail_').mkdir()
+    (source / '_classic_era_').mkdir()
+    (source / '.build.info').write_text(
+        'Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Install Key!HEX:16|IM Size!DEC:4|'
+        'CDN Path!STRING:0|CDN Hosts!STRING:0|CDN Servers!STRING:0|Tags!STRING:0|Armadillo!STRING:0|'
+        'Last Activated!STRING:0|Version!STRING:0|KeyRing!HEX:16|Product!STRING:0\n'
+        'us|1|00|00|00|0|tpr/wow|h|s|t||now|12.1.5.70575||wow\n'
+        'eu|0|00|00|00|0|tpr/wow|h|s|t||now|12.1.5.70575||wow\n'
+        'kr|1|00|00|00|0|tpr/wow|h|s|t||now|1.15.7.1||wow_classic_era\n'
+        'unknown|1|00|00|00|0|tpr/wow|h|s|t||now|12.0.0.1||wowt\n'
+    )
+    found = imports.inspect(source)
+    assert found is not None
+    assert found.regions == {'wow': 'us', 'wow_classic_era': 'kr'}
+    assert imports.client_region(source, 'wow') == 'us'
+    assert imports.client_region(source, 'wow_classic_era') == 'kr'
+    assert imports.client_region(source, 'wowt') is None
+
+
+def test_steam_roots_include_flatpak_data_and_snap(tmp_path):
+    roots = imports._steam_roots(tmp_path)
+    assert tmp_path / '.var/app/com.valvesoftware.Steam/data/Steam' in roots
+    assert tmp_path / 'snap/steam/common/.local/share/Steam' in roots

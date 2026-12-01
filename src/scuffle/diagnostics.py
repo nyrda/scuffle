@@ -31,14 +31,17 @@ LOG_TAIL = 64 * 1024       # bytes read from its end, since the log can grow to 
 LINE_LIMIT = 300           # applied after the scrub, so a cut never hides a secret from it
 VERSION_TIMEOUT = 5        # seconds umu-run gets to print its version
 
-# Log lines that can carry a ticket or an account are left out entirely.
-SECRET_WORDS = re.compile(r'web_token|account_ts|game_account|game-account|\bst=|ticket|token|password|dpapi',
-                          re.IGNORECASE)
+# Log lines that can carry a ticket, cookie or account are left out entirely.
+SECRET_WORDS = re.compile(
+    r'web_token|account_ts|game_account|game-account|\bst=|ticket|token|password|dpapi|'
+    r'set-cookie|\bcookie\s*:|\bauthorization\s*:',
+    re.IGNORECASE)
 GENERIC = [
     # Values after names that hold secrets, as in a query, a registry dump or an environment.
     # Prefixed names such as access_token count too.
     (re.compile(r'(?<![A-Za-z0-9])(ST|WEB_TOKEN|ACCOUNT_TS|GAME_ACCOUNT|[\w-]*(?:token|ticket|password|secret))'
                 r'(["\']?\s*[=:]\s*["\']?)[^\s"\'&,]+', re.IGNORECASE), r'\1\2<redacted>'),
+    (re.compile(r'(?im)^(\s*(?:cookie|set-cookie|authorization)\s*:\s*).+$'), r'\1<redacted>'),
     (re.compile(r'--game-account\s+\S+(\s+[A-Z]{2}\b)?'), '--game-account <account>'),
     # A query string can hold a ticket. CDN addresses have none, so every one goes.
     (re.compile(r'(\b[a-z][a-z0-9+.-]*://[^\s?#"\']+)\?[^\s"\']*', re.IGNORECASE), r'\1?<redacted>'),
@@ -47,7 +50,7 @@ GENERIC = [
     # Battle.net tickets look like EU-<hex>-<number>.
     (re.compile(r'\b[A-Z]{2,4}-[0-9A-Fa-f]{8,}-\d{6,}\b'), '<ticket>'),
     (re.compile(r'[\w.+-]+@[\w-]+(\.[\w-]+)+'), '<email>'),
-    (re.compile(r'(?<![\w#])[^\W\d_]\w{1,15}#\d{4,6}\b'), '<battletag>'),
+    (re.compile(r'(?<![\w#])[^\W\d_]\w{1,15}#\d{3,8}\b'), '<battletag>'),
 ]
 # Long runs of base64 or hex, such as a DPAPI blob or a token. Paths and CDN keys stay shorter.
 BLOB = re.compile(r'[A-Za-z0-9+/=]{64,}|[A-Za-z0-9_-]{64,}')
@@ -156,8 +159,8 @@ def windows_file_version(path: str) -> str:
 
 
 def installed_as() -> str:
-    if os.environ.get('APPIMAGE'):
-        return 'AppImage'
+    if system.in_appimage():
+        return 'AppImage' if os.environ.get('APPIMAGE') else 'extracted AppImage'
     if getattr(sys, 'frozen', False):
         return 'Windows package' if system.WINDOWS else 'packaged build'
     here = Path(__file__).resolve()
@@ -222,6 +225,9 @@ def proton_line(settings: Settings) -> str:
     try:
         proton = select_proton(settings)
     except LaunchError:
+        if settings.proton:
+            chosen = Path(settings.proton)
+            return f'Proton: {chosen.name}, chosen, missing at {chosen}'
         return 'Proton: none found'
     how = 'chosen' if settings.proton else 'newest found'
     if not proton.path.is_dir():
@@ -296,7 +302,9 @@ def sign_in_place(settings: Settings) -> str:
     from .ui import websignin
     if not websignin.available():
         return 'the browser, this build has no browser engine'
-    return 'the browser, by choice' if settings.sign_in_with_browser else "Scuffle's window"
+    if settings.sign_in_with_browser:
+        return 'the browser, by choice'
+    return "Scuffle's window" if websignin.sandbox_works() else "Scuffle's window (unsandboxed)"
 
 
 def automatic_updates(settings: Settings) -> str:
@@ -357,6 +365,20 @@ def queue(jobs) -> list[str]:
     return lines or ['None']
 
 
+def _tail_lines(path: Path, count: int) -> list[str]:
+    """Read at most LOG_TAIL bytes from the end of a log, keeping clean non-secret lines."""
+    size = path.stat().st_size
+    with path.open('rb') as handle:
+        start = max(0, size - LOG_TAIL)
+        handle.seek(start)
+        lines = handle.read(LOG_TAIL).decode(errors='replace').splitlines()
+    if start:
+        lines = lines[1:]           # cut in the middle
+    printable = lambda text: ''.join(c if c.isprintable() else ' ' for c in text).strip()
+    kept = [printable(line) for line in lines if line.strip() and not SECRET_WORDS.search(line)]
+    return kept[-count:]
+
+
 def proton_log() -> list[str] | None:
     """Where the log is and its last lines. Lines that could hold a ticket or an account are left out."""
     if system.WINDOWS:
@@ -367,32 +389,22 @@ def proton_log() -> list[str] | None:
         return ['No log yet. Turn on Proton log under Settings, Launch, then start a game.']
     info = path.stat()
     written = datetime.fromtimestamp(info.st_mtime).strftime('%Y-%m-%d %H:%M')
-    with path.open('rb') as handle:
-        start = max(0, info.st_size - LOG_TAIL)
-        handle.seek(start)
-        lines = handle.read(LOG_TAIL).decode(errors='replace').splitlines()
-    if start:
-        lines = lines[1:]           # cut in the middle
-    printable = lambda text: ''.join(c if c.isprintable() else ' ' for c in text).strip()
-    kept = [printable(line) for line in lines if line.strip() and not SECRET_WORDS.search(line)]
     return [f'File: {path}, {info.st_size / 1e6:.1f} MB, written {written}',
-            *(f'| {line}' for line in kept[-LOG_LINES:])]
+            *(f'| {line}' for line in _tail_lines(path, LOG_LINES))]
 
 
 def scuffle_log() -> list[str]:
     """The last of what Scuffle did, and the newest run's last lines of each client's game."""
     from . import events
     path = events.folder() / events.NAME
-    lines = [line for line in (path.read_text(errors='replace').splitlines() if path.is_file() else [])
-             if not SECRET_WORDS.search(line)]
-    found = [f'| {line}' for line in lines[-LOG_LINES * 2:]] or ['Nothing yet.']
+    lines = _tail_lines(path, LOG_LINES * 2) if path.is_file() else []
+    found = [f'| {line}' for line in lines] or ['Nothing yet.']
     games = events.folder() / events.GAME_LOGS
     newest = {}
     for run in sorted(games.glob('*.log')) if games.is_dir() else []:
         newest[run.name.rsplit('-', 2)[0]] = run
     for run in newest.values():
-        tail = [line for line in run.read_text(errors='replace').splitlines()[-LOG_LINES:]
-                if line.strip() and not SECRET_WORDS.search(line)]
+        tail = _tail_lines(run, LOG_LINES)
         found += [f'Newest run: {run.name}', *(f'| {line}' for line in tail)]
     return found
 

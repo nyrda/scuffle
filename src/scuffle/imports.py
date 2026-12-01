@@ -23,6 +23,7 @@ from typing import Callable, Iterator
 from . import catalog
 from .auth import protobuf
 from .ngdp.formats import FormatError, parse_psv
+from .settings import REGIONS
 
 # Folder names Battle.net uses, for a client folder without a readable .flavor.info.
 KNOWN_FOLDERS = {
@@ -54,6 +55,7 @@ class Found:
     path: Path                                       # holds .build.info and Data
     clients: dict[str, str] = field(default_factory=dict)   # client code -> its folder in path
     where: str = ''                                  # how it was found, such as "Steam prefix 1234"
+    regions: dict[str, str] = field(default_factory=dict)   # client code -> Branch from .build.info, when valid
 
 
 @dataclass(frozen=True)
@@ -140,9 +142,19 @@ def inspect(folder: Path, where: str = '') -> Found:
     if not _has_indexes(folder):
         raise NotImportable('This installation has no game content in Data/data to copy.')
     try:
-        listed = {row.get('Product', '') for row in parse_psv(_read_small(folder / '.build.info'))}
+        rows = parse_psv(_read_small(folder / '.build.info'))
     except (OSError, FormatError, UnicodeDecodeError):
-        listed = set()
+        rows = []
+    listed = {row.get('Product', '') for row in rows}
+    branches: dict[str, str] = {}
+    for active_only in (False, True):
+        for row in rows:
+            if active_only and row.get('Active', '').strip() != '1':
+                continue
+            code = row.get('Product', '')
+            branch = row.get('Branch', '').strip().lower()
+            if code and branch in REGIONS:
+                branches[code] = branch
     clients = {}
     try:
         with os.scandir(folder) as entries:
@@ -162,7 +174,8 @@ def inspect(folder: Path, where: str = '') -> Found:
         raise NotImportable('This installation holds no client Scuffle knows.')
     order = [client.code for client in catalog.clients()] + catalog.ORDER
     ranked = sorted(clients, key=lambda code: (order.index(code) if code in order else len(order), code))
-    return Found(folder, {code: clients[code] for code in ranked}, where)
+    regions = {code: branches[code] for code in ranked if code in branches}
+    return Found(folder, {code: clients[code] for code in ranked}, where, regions)
 
 
 def _has_game(folder: Path) -> bool:
@@ -183,6 +196,15 @@ def client_folder(source: Path, code: str) -> Path | None:
     return found.path / name if name else None
 
 
+def client_region(source: Path, code: str) -> str | None:
+    """The source's Battle.net Branch region for one client, when .build.info names a valid one."""
+    try:
+        found = inspect(source)
+    except NotImportable:
+        return None
+    return found.regions.get(code)
+
+
 # Where to look
 
 def _network_mounts() -> set[Path]:
@@ -200,7 +222,9 @@ def _network_mounts() -> set[Path]:
 
 def _steam_roots(home: Path) -> list[Path]:
     roots = [home / '.steam/steam', home / '.local/share/Steam',
-             home / '.var/app/com.valvesoftware.Steam/.local/share/Steam']
+             home / '.var/app/com.valvesoftware.Steam/data/Steam',
+             home / '.var/app/com.valvesoftware.Steam/.local/share/Steam',
+             home / 'snap/steam/common/.local/share/Steam']
     libraries = []
     for root in roots:
         try:

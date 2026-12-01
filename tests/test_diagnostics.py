@@ -1,6 +1,7 @@
 """The diagnostics report: what it tells, and the private data it never carries."""
 import json
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -120,12 +121,44 @@ def test_a_report_leaves_out_every_signed_in_battle_net_account(home):
     assert 'Battle.net: signed in, 2 Battle.net accounts, 1 WoW account' in text
 
 
-def test_the_report_tells_where_a_sign_in_happens(home):
+def test_the_report_tells_where_a_sign_in_happens(home, monkeypatch):
     # Only the sign-in window keeps Battle.net's browser session, so a report of daily sign-ins needs this.
     pytest.importorskip('PySide6.QtWebEngineWidgets')
+    from scuffle.ui import websignin
+    monkeypatch.setattr(websignin, 'sandbox_works', lambda: True)
     assert "Sign-in: Scuffle's window\n" in diagnostics.report(Settings(), None, [])
+    monkeypatch.setattr(websignin, 'sandbox_works', lambda: False)
+    assert "Sign-in: Scuffle's window (unsandboxed)\n" in diagnostics.report(Settings(), None, [])
     chosen = diagnostics.report(Settings(sign_in_with_browser=True), None, [])
     assert 'Sign-in: the browser, by choice\n' in chosen
+
+
+def test_installed_as_identifies_extracted_appimage(monkeypatch):
+    monkeypatch.setattr(system, 'WINDOWS', False)
+    monkeypatch.delenv('APPIMAGE', raising=False)
+    monkeypatch.setenv('APPDIR', '/tmp/unrelated-appimage')
+    assert diagnostics.installed_as() not in {'AppImage', 'extracted AppImage'}
+    monkeypatch.setenv('APPDIR', str(Path(sys.executable).resolve().parent))
+    assert diagnostics.installed_as() == 'extracted AppImage'
+    monkeypatch.setenv('APPIMAGE', '/home/user/Applications/Scuffle.AppImage')
+    assert diagnostics.installed_as() == 'AppImage'
+
+
+def test_diagnostics_scrubs_cookie_headers_long_battletags_and_bounds_game_logs(home):
+    games = data_dir() / 'logs/games'
+    games.mkdir(parents=True)
+    # Large log with a secret header and long BattleTag near the tail.
+    payload = ('noise line\n' * 10000) + (
+        'Cookie: sid=short123\n'
+        'Authorization: Bearer abc\n'
+        'ok line for Hero#12345678\n'
+    )
+    (games / 'wow-2026-01-01.log').write_text(payload)
+    text = diagnostics.report(Settings(), None, [])
+    assert 'short123' not in text
+    assert 'Bearer abc' not in text
+    assert 'Hero#12345678' not in text
+    assert '<battletag>' in text
 
 
 def test_a_report_comes_together_when_its_sources_are_missing_or_broken(home):
@@ -165,3 +198,22 @@ def test_the_command_line_prints_the_saved_queue_even_with_broken_settings(home,
     assert text.startswith('Scuffle diagnostics\n')
     assert '(wowt): install, failed\n    Error: The CDN did not answer' in text
     assert '(wow): 11.2.5.64253, eu, enUS, not checked' in text
+
+
+def test_cli_entrypoint_turns_known_runtime_errors_into_clean_exit(monkeypatch):
+    from scuffle.auth.bgs import BuildRefused, CredentialRejected, TicketRejected
+    from scuffle.launch import LaunchError
+    from scuffle.runtime.bridge import BridgeError
+    from scuffle.runtime.game import RuntimeFailure
+    monkeypatch.setattr(cli.memory, 'tune', lambda: None)
+    monkeypatch.setattr(cli.events, 'setup', lambda: None)
+    monkeypatch.setattr(cli.system, 'attach_console', lambda: None)
+    for error in (LaunchError('no proton'), RuntimeFailure('close failed'), BridgeError('bridge failed'),
+                  BuildRefused('old build'), CredentialRejected('expired'), TicketRejected('bad ticket')):
+        monkeypatch.setattr(cli, 'main', lambda e=error: (_ for _ in ()).throw(e))
+        with pytest.raises(SystemExit) as raised:
+            cli.entrypoint()
+        assert str(raised.value) == str(error)
+    monkeypatch.setattr(cli, 'main', lambda: (_ for _ in ()).throw(RuntimeError('unexpected')))
+    with pytest.raises(RuntimeError, match='unexpected'):
+        cli.entrypoint()

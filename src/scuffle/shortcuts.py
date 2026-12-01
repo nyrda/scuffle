@@ -46,7 +46,7 @@ def program() -> list[str]:
     """
     if os.environ.get('SCUFFLE_EXEC'):
         return [os.environ['SCUFFLE_EXEC']]
-    if os.environ.get('APPIMAGE'):
+    if os.environ.get('APPIMAGE') and system.in_appimage():
         return [os.environ['APPIMAGE']]
     if getattr(sys, 'frozen', False):
         return [sys.executable]

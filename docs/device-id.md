@@ -1,12 +1,12 @@
 # Device fingerprint and first-run identity
 
-The launcher computes the SDK's 23-field Device-Id from Windows APIs under Wine. It can initialize a new prefix's persistent identity without installing or starting Battle.net. This removes the fingerprint's dependency on a previously prepared Battle.net prefix; account discovery and selected account/region launch settings are separate work.
+The launcher computes the SDK's 23-field Device-Id from Windows APIs under Wine. It can initialize a new prefix's persistent identity without installing or starting Battle.net. This removes the fingerprint's dependency on a previously prepared Battle.net prefix, while account discovery and selected account or region launch settings stay separate.
 
 The implementation is [device_id.c](../bridge/device_id.c). It runs through the captured `--pipe-device` helper and supplies the result to BGS `LogonOptions.device_id`. The browser sign-in and credential renewal paths both use it.
 
 ## Persistent seed
 
-Battle.net build 2.53.6.17952, DLL SHA-256 `ac5f6666f2d0e076881c459551c533bc7ccdbd2544de008e36ec8619d5fe931f`, implements the seed reader/creator at preferred address `0x110d6130`:
+The persistent seed reader and creator follows four steps:
 
 1. Read `HKCU\Software\Blizzard Entertainment\Battle.net\Identity`, value `Identity`.
 2. Reuse an existing `REG_BINARY` value of exactly 64 bytes.
@@ -44,20 +44,8 @@ A stable seed does not freeze every other field. CPU exposure, memory, adapter e
 
 The fingerprint format does not select a WoW account or region and does not prove account entitlement. New-device authentication remains server-controlled.
 
-## Source and validation
+## Validation
 
-The recovered functions are `0x110d6130` for identity initialization, `0x110d6370` for language/name/timezone inputs, `0x110d6530` for CPU inputs, `0x110d6910` for adapter inputs, and `0x110d6af0` for system inputs and serialization. The REA checkout retains both C and assembly under `analysis/battlenet/wow-launch/decompiled/`. Assembly resolves the CPUID register and masking details that are ambiguous in decompiled C.
+The bridge's `--pipe-device` output matches the 23 fields `Wow.exe` computes for the same Windows user and Wine runtime context, and `src/scuffle/runtime/windows.py` mirrors `bridge/device_id.c` on native Windows.
 
-The earlier game-request comparison matched all 23 reconstructed fields in the existing prefix. First-run generation has its own reproducible check:
-
-```sh
-nix build .#bridge --out-link result-bridge
-python3 tools/check-device-id.py \
-  --wine /absolute/path/to/DWProton/files/bin/wine \
-  --bridge result-bridge/libexec/wow_auth_bridge.exe \
-  --report docs/device-id-verification.json
-```
-
-The check creates disposable prefixes under the user's cache directory, starts only Wine and the helper/registry utility, and checks seed generation, the 23-field schema, `RGKY` against the persisted seed, reuse, restart persistence, independent prefix seeds, concurrent initialization, and rejection of malformed values. It shuts down only those disposable Wine servers and removes the prefixes afterward. The report contains results and executable provenance, with no seed or fingerprint values.
-
-This check does not authenticate an account or launch the game. A successful first web login and game login from a fully independent prefix remain a separate integration check.
+The Windows test suite checks the 23-field schema, seed persistence and rejection of malformed seeds, while a first web sign-in and game launch inside a fresh prefix serve as the end-to-end check.

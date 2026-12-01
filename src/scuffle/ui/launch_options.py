@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, Q
 from .. import launch_options as options_module
 from ..launch import LaunchError, log_dir, select_proton
 from ..launch_options import LinuxOptions, OptionError, format_environment, parse_environment, parse_wrapper
-from ..runtime.proton import find_protons
+from ..runtime.proton import find_protons, is_proton
 from ..settings import Settings
 from .widgets import fixed, label
 
@@ -149,13 +149,18 @@ class LaunchSettings(QWidget):
         self.grid = grid
 
         self.proton = fixed(QComboBox())
-        self.proton.setToolTip('Runs the game through umu-run. Builds from Steam and ProtonUp are found '
-                               'automatically.')
+        self.proton.setToolTip('Runs the game through umu-run. Builds from Steam, ProtonUp, Heroic and '
+                               'Bottles are found automatically.')
         # Long build names must not widen the page past a small window.
         self.proton.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.proton.setMinimumContentsLength(5)
         self.proton.currentIndexChanged.connect(self._proton_changed)
-        self.row('Proton', self.proton)
+        self.proton_note = problem_label()
+        proton_box = QVBoxLayout()
+        proton_box.setSpacing(4)
+        proton_box.addWidget(self.proton)
+        proton_box.addWidget(self.proton_note)
+        self.row('Proton', proton_box, top=FIELD_TOP)
 
         toggles = QGridLayout()
         toggles.setHorizontalSpacing(16)
@@ -226,17 +231,21 @@ class LaunchSettings(QWidget):
 
     def load(self, settings: Settings) -> None:
         self._loading = True
-        self.proton.clear()
-        found = find_protons()
-        newest = self.chosen_proton('')
-        self.proton.addItem(f'Newest installed build, {newest.name}' if newest else 'Newest installed build', '')
-        for proton in found:
-            self.proton.addItem(proton.name, str(proton.path))
-        index = self.proton.findData(settings.proton)
-        if index < 0 and settings.proton:
-            self.proton.addItem(Path(settings.proton).name, settings.proton)
-            index = self.proton.count() - 1
-        self.proton.setCurrentIndex(max(index, 0))
+        self.proton.blockSignals(True)
+        try:
+            self.proton.clear()
+            found = find_protons()
+            newest = self.chosen_proton('')
+            self.proton.addItem(f'Newest installed build, {newest.name}' if newest else 'Newest installed build', '')
+            for proton in found:
+                self.proton.addItem(proton.name, str(proton.path))
+            index = self.proton.findData(settings.proton)
+            if index < 0 and settings.proton:
+                self.proton.addItem(Path(settings.proton).name, settings.proton)
+                index = self.proton.count() - 1
+            self.proton.setCurrentIndex(max(index, 0))
+        finally:
+            self.proton.blockSignals(False)
         # Text that is still being corrected stays when Settings opens again.
         keep = self._loaded is not None and self.unsaved()
         options = self._loaded = settings.linux_launch
@@ -321,7 +330,15 @@ class LaunchSettings(QWidget):
             return None
 
     def update_notes(self) -> None:
+        selected = self.proton.currentData() or ''
         proton = self.chosen_proton()
+        if selected and not is_proton(Path(selected)):
+            say(self.proton_note, 'The chosen Proton build was not found.')
+        elif proton is None:
+            say(self.proton_note, 'No Proton build found. Install Proton in Steam, or install GE-Proton with '
+                'ProtonUp-Qt or ProtonPlus (to ~/.local/share/umu/compatibilitytools).', 'caution')
+        else:
+            say(self.proton_note, '')
         reads = lambda name: options_module.proton_reads(proton, name)
         # Why an option cannot work here. It is greyed out and shown off, and its choice is kept for later.
         reasons = {

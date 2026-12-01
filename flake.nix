@@ -15,7 +15,7 @@
         dontFixup = true;
         buildPhase = ''
           $CC -Os -Wall -Wextra -Werror -mwindows -static auth_bridge.c device_id.c \
-            -o wow_auth_bridge.exe -lcrypt32 -ladvapi32 -liphlpapi
+            -o wow_auth_bridge.exe -lcrypt32 -ladvapi32 -liphlpapi -lshell32
         '';
         installPhase = ''
           install -Dm755 wow_auth_bridge.exe $out/libexec/wow_auth_bridge.exe
@@ -55,8 +55,9 @@
         '';
         makeWrapperArgs = [
           "--set" "SCUFFLE_BRIDGE" "${bridge}/libexec/wow_auth_bridge.exe"
-          # NixOS needs the Nix build of umu-launcher for its FHS container. nsenter closes a game in it.
-          "--prefix" "PATH" ":" (pkgs.lib.makeBinPath [ pkgs.umu-launcher pkgs.util-linux ])
+          # NixOS needs the Nix build of umu-launcher for its FHS container, steam-run for Proton's Wine,
+          # and nsenter to close a game inside the container.
+          "--prefix" "PATH" ":" (pkgs.lib.makeBinPath [ pkgs.umu-launcher pkgs.util-linux pkgs.steam-run-free ])
         ];
         # A private dbus-daemon carries the notification tests.
         nativeCheckInputs = [ python.pkgs.pytestCheckHook pkgs.dbus ];
@@ -71,7 +72,8 @@
     in {
       packages.${system} = { default = app; inherit bridge appimage; };
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ (python.withPackages (p: [ p.pytest p.pyside6 p.jeepney ])) pkgs.umu-launcher pkgs.dbus ];
+        packages = [ (python.withPackages (p: [ p.pytest p.pyside6 p.jeepney ]))
+                     pkgs.umu-launcher pkgs.dbus pkgs.steam-run-free ];
         SCUFFLE_BRIDGE = "${bridge}/libexec/wow_auth_bridge.exe";
       };
       checks.${system}.default = app;

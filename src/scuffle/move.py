@@ -171,7 +171,7 @@ def survey(root: Path) -> tuple[list[str], dict[str, int]]:
             path = Path(directory) / name
             relative = path.relative_to(root).as_posix()
             info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or path.is_junction():
+            if stat.S_ISLNK(info.st_mode) or getattr(path, 'is_junction', lambda: False)():
                 raise LibraryError(f'The installation folder holds a link at {relative}. '
                                    'Scuffle does not move links. Remove it, then try again.')
             if info.st_dev != device or os.path.ismount(path):

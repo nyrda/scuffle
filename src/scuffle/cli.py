@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import catalog, diagnostics, events, memory, move, selfupdate, system
+from . import catalog, diagnostics, events, imports, memory, move, selfupdate, system
 from .instance import InstanceError, exclusive
 from .library import Library, LibraryError, Updater
 from .ngdp.cdn import CDNClient
@@ -29,13 +29,17 @@ def progress(event: dict) -> None:
     print(json.dumps(event), file=sys.stderr, flush=True)
 
 
-def updater(library: Library, code: str, args) -> Updater:
+def updater(library: Library, code: str, args, settings: Settings | None = None) -> Updater:
     state = library.state(code) or {}
-    region = args.region or state.get('region', 'eu')
-    locale = args.locale or state.get('locale', 'enUS')
+    seed = getattr(args, 'seed_from', None)
+    fallback_region = settings.region if settings else 'eu'
+    fallback_locale = settings.locale if settings else 'enUS'
+    region = args.region or state.get('region') or (imports.client_region(Path(seed), code) if seed else None) \
+        or fallback_region
+    locale = args.locale or state.get('locale', fallback_locale)
     client = CDNClient(cache_dir(), region, code, workers=args.workers)
     return Updater(library, code, client, region=region, locale=locale,
-                   seed_from=getattr(args, 'seed_from', None), progress=progress)
+                   seed_from=seed, progress=progress)
 
 
 def client_code(code: str) -> str:
@@ -150,6 +154,8 @@ def run(args):
 
     if args.command == 'adopt-wowupdater':
         source = args.source.resolve()
+        if not (source / '.wowupdater').is_dir():
+            raise LibraryError(f'{source} is not a wowupdater installation')
         if source != library.root:
             if library.root.exists():
                 raise LibraryError(f'{library.root} already exists')
@@ -173,11 +179,13 @@ def run(args):
         print(json.dumps(rows, indent=2))
         return
     if args.command == 'install':
+        if args.seed_from and imports.overlaps(Path(args.seed_from), library.root):
+            raise LibraryError('Import from a folder outside the Scuffle installation folder')
         library.create()
     elif library.state(args.client) is None:
         raise LibraryError(f'{catalog.get(args.client).label} is not installed')
     with library.locked():
-        job = updater(library, args.client, args)
+        job = updater(library, args.client, args, settings)
         try:
             if args.command == 'verify':
                 result = job.verify(deep=not args.quick)
@@ -200,6 +208,15 @@ def entrypoint():
         main()
     except (LibraryError, OSError, ValueError, InstanceError) as error:
         raise SystemExit(str(error))
+    except RuntimeError as error:
+        from .auth.bgs import BuildRefused, CredentialRejected, TicketRejected
+        from .launch import LaunchError
+        from .runtime.bridge import BridgeError
+        from .runtime.game import RuntimeFailure
+        if isinstance(error, (LaunchError, RuntimeFailure, BridgeError,
+                              BuildRefused, CredentialRejected, TicketRejected)):
+            raise SystemExit(str(error))
+        raise
 
 
 if __name__ == '__main__':

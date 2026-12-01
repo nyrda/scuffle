@@ -1682,7 +1682,7 @@ def test_diagnostics_copy_a_report_and_open_the_proton_log_once_there_is_one(qt,
     page = window.settings_page
     window.open_settings('diagnostics')
     assert page.focus_chain()[-1 - len(page.log_buttons):] == [page.copy_button, *page.log_buttons]
-    if page.log_buttons:
+    if page.open_log is not None:
         assert not page.open_log.isEnabled() and page.log_note.isVisibleTo(page)
         log = log_dir() / 'steam-battlenet.log'
         log.parent.mkdir(parents=True)
@@ -1692,6 +1692,13 @@ def test_diagnostics_copy_a_report_and_open_the_proton_log_once_there_is_one(qt,
         assert page.open_log.isEnabled() and not page.log_note.isVisibleTo(page)
         page.open_log.click()
         assert opened == [str(log)]
+    else:
+        log_dir().mkdir(parents=True, exist_ok=True)
+        page.show_section('general')
+        page.show_section('diagnostics')
+        assert page.open_logs.isEnabled()
+        page.open_logs.click()
+        assert [Path(p) for p in opened] == [log_dir()]
     qt.clipboard().setText('')
     page.copy_button.setFocus()
     QTest.keyClick(page.copy_button, Qt.Key_Space)
@@ -2034,7 +2041,7 @@ def test_a_new_version_is_announced_once_also_after_a_restart(qt, window, tmp_pa
         restarted.close()
 
 
-OUTPUT = ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
+OUTPUT = '' if sys.platform == 'win32' else ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
 
 
 @pytest.mark.parametrize('exit_code, report, force, bridge, expected', [
@@ -2395,7 +2402,8 @@ def test_an_automatic_update_says_its_version_when_done_and_its_failure_once(qt,
     window.populate()
     window.client_list.select('wow_classic')        # neither client is on screen
     window.on_updates({'wow': '12.1.5.70575', 'wowf': '12.0.7.1'})
-    wait_until(qt, lambda: all(window.downloads.job(c).status in {DONE, FAILED} for c in ['wow', 'wowf']))
+    wait_until(qt, lambda: len(shown) >= 2 and all(
+        window.downloads.job(c).status in {DONE, FAILED} for c in ['wow', 'wowf']))
     window.on_updates({'wow': False, 'wowf': '12.0.7.1'})         # the next check, half an hour later
     qt.processEvents()
     assert shown == [('wow', 'World of Warcraft updated to 12.1.5.70575', 'Updated automatically. Ready to play.'),
@@ -2775,3 +2783,111 @@ print(diagnostics.sign_in_place(Settings()))
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.splitlines()[-3:] == ['opened the browser', 'embedded False | switch offered False',
                                                'the browser, this build has no browser engine']
+
+
+def test_launch_settings_warns_when_no_proton_is_found_or_chosen_is_missing(qt, tmp_path, monkeypatch):
+    from scuffle import launch
+    from scuffle.runtime.proton import Proton
+    from scuffle.settings import Settings
+    from scuffle.ui import launch_options
+
+    monkeypatch.setattr(launch_options, 'find_protons', lambda: [])
+    monkeypatch.setattr(launch, 'find_protons', lambda: [])
+    section = launch_options.LaunchSettings()
+    section.load(Settings())
+    assert not section.proton_note.isHidden() and 'No Proton build found' in section.proton_note.text()
+
+    section.load(Settings(proton=str(tmp_path / 'gone')))
+    assert not section.proton_note.isHidden() and 'not found' in section.proton_note.text()
+
+    build = tmp_path / 'GE-Proton10-3'
+    (build / 'files/bin').mkdir(parents=True)
+    (build / 'proton').write_text('#!/bin/sh\n')
+    (build / 'files/bin/wine').write_text('#!/bin/sh\n')
+    found = [Proton(name=build.name, path=build)]
+    monkeypatch.setattr(launch_options, 'find_protons', lambda: found)
+    monkeypatch.setattr(launch, 'find_protons', lambda: found)
+    section.load(Settings())
+    assert section.proton_note.isHidden()
+
+
+def test_banner_action_runs_its_own_callback_when_another_startup_notice_waits(qt, window):
+    ran = []
+    window.startup_notices = [
+        (lambda: True, 'Second notice', 'info', 'Second', lambda: ran.append('second')),
+    ]
+    window.notify('First notice', 'info', 'First', lambda: ran.append('first'), client='')
+    window.client_page.banner.action.click()
+    assert ran == ['first']
+    assert 'Second notice' in window.client_page.banner.text.text()
+
+
+def test_windows_settings_keeps_open_logs_folder_visible(qt, monkeypatch):
+    from scuffle.ui import pages
+    monkeypatch.setattr(pages.sys, 'platform', 'win32')
+    page = pages.SettingsPage()
+    assert page.open_logs is not None and page.open_logs in page.log_buttons
+    assert page.open_log is None and page.log_note is None
+
+
+def test_import_page_shows_detected_regions_and_space_note(qt, tmp_path):
+    from PySide6.QtWidgets import QLabel
+    from scuffle.imports import Found
+    from scuffle.ui import pages
+    page = pages.ImportPage()
+    assert any('free disk space' in lbl.text() for lbl in page.findChildren(QLabel))
+    found = Found(path=tmp_path / 'World of Warcraft',
+                  clients={'wow': '_retail_', 'wow_classic_era': '_classic_era_'},
+                  regions={'wow': 'us', 'wow_classic_era': 'eu'})
+    page.start('wow', '')
+    page.add(found, select=True)
+    assert 'Americas' in page.boxes['wow'].text()
+    assert 'Europe' in page.boxes['wow_classic_era'].text()
+
+
+def test_idle_tray_slows_refresh_timer_and_restores_it_on_show(qt, window, tmp_path, monkeypatch):
+    from scuffle.downloads import DownloadManager
+    monkeypatch.setattr(DownloadManager, '_run', lambda self: None)
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    assert window.refresh_timer.interval() == 1000
+    window.hide_to_tray()
+    assert window.refresh_timer.interval() == 60_000
+    window.show_window()
+    assert window.refresh_timer.interval() == 1000
+    # Active work keeps the 1-second cadence even while hidden in the tray.
+    window.phases['wow'] = 'Running'
+    window.hide_to_tray()
+    assert window.refresh_timer.interval() == 1000
+    window.phases.clear()
+    window.refresh()
+    assert window.refresh_timer.interval() == 60_000
+
+
+def test_unplugged_library_drive_does_not_crash_window_refresh(qt, window, tmp_path):
+    window.settings.root = str(tmp_path / 'unmounted-drive/Games/Scuffle')
+    window.open_library()
+    assert window.free_space() is None
+    window.refresh()
+    assert window.client_page.storage.free.text() == 'Drive unavailable'
+
+
+def test_sign_in_from_sidebar_shows_error_banner_when_launcher_fails(qt, window, tmp_path, monkeypatch):
+    from scuffle.launch import LaunchError
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    installed(window, monkeypatch, ['wow'])
+    monkeypatch.setattr(window, 'launcher', lambda: (_ for _ in ()).throw(LaunchError('No Proton build was found.')))
+    window.sign_in_from_sidebar()
+    wait_until(qt, lambda: not window._signing_in)
+    assert 'No Proton build was found.' in window.client_page.banner.text.text()
+
+
+def test_choosing_folder_on_first_start_preserves_missing_proton_startup_notice(qt, window, tmp_path):
+    window.startup_notices = [
+        (lambda: True, 'No Proton build was found.', 'info', 'Launch settings', lambda: None),
+    ]
+    window.notify('Choose an installation folder before installing a client.', 'info', client='')
+    window.settings.root = str(tmp_path / 'games')
+    window.on_settings_saved()
+    assert 'No Proton build was found.' in window.client_page.banner.text.text()

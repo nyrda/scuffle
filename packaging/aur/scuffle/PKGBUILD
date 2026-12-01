@@ -27,7 +27,7 @@ build() {
   cd "scuffle-$pkgver"
   x86_64-w64-mingw32-gcc -Os -Wall -Wextra -Werror -mwindows -static \
     bridge/auth_bridge.c bridge/device_id.c \
-    -o wow_auth_bridge.exe -lcrypt32 -ladvapi32 -liphlpapi
+    -o wow_auth_bridge.exe -lcrypt32 -ladvapi32 -liphlpapi -lshell32
   python -m build --wheel --no-isolation
 }
 
