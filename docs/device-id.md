@@ -48,4 +48,4 @@ The fingerprint format does not select a WoW account or region and does not prov
 
 The bridge's `--pipe-device` output matches the 23 fields `Wow.exe` computes for the same Windows user and Wine runtime context, and `src/scuffle/runtime/windows.py` mirrors `bridge/device_id.c` on native Windows.
 
-The test suite verifies the seed format, FNV-1a field encoding and persistence rules, while a first web sign-in and game launch inside a fresh prefix serve as the end-to-end check.
+The Windows test suite checks the 23-field schema, seed persistence and rejection of malformed seeds, while a first web sign-in and game launch inside a fresh prefix serve as the end-to-end check.

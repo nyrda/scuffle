@@ -1398,3 +1398,16 @@ def test_a_failed_automatic_update_is_told_once_and_waits_while_trying_again_by_
         assert installed_state(root)["version"] == "0.0.1.3" and not manual.automatic
     finally:
         manager.shutdown()
+
+
+def test_cleanup_refuses_when_an_installed_client_is_missing_its_plan(tmp_path):
+    from scuffle.library import LibraryError
+    root = tmp_path / "library"
+    library = Library(root)
+    library.create()
+    client = library.client_dir("wow")
+    client.mkdir(parents=True)
+    (client / "state.json").write_text(json.dumps({"version": "12.0.0.1", "folder": "_retail_"}))
+    with library.locked():
+        with pytest.raises(LibraryError, match="missing its install plan"):
+            library.cleanup()

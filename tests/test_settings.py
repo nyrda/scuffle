@@ -161,15 +161,38 @@ def test_a_failed_automatic_update_waits_three_hours_unless_a_newer_version_is_o
 
 @pytest.mark.parametrize('tz, expected', [
     ('America/New_York', 'us'),
-    ('America/Los_Angeles', 'us'),
+    (':America/Los_Angeles', 'us'),
+    ('Asia/Singapore', 'us'),
+    ('Asia/Bangkok', 'us'),
+    ('Asia/Tokyo', 'us'),
     ('Asia/Seoul', 'kr'),
     ('Asia/Taipei', 'tw'),
+    ('Asia/Vladivostok', 'eu'),
     ('Europe/Berlin', 'eu'),
+    ('Etc/UTC', 'eu'),
     ('UTC', 'eu'),
 ])
 def test_default_region_infers_region_from_timezone(monkeypatch, config, tz, expected):
+    from datetime import datetime as real_datetime, timedelta, timezone
+    # Pretend the host process started in UTC-5 so EU/UTC zones must match explicitly without falling through.
+    class FakeDatetime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime(2026, 1, 1, 12, 0, tzinfo=timezone(timedelta(hours=-5)))
+    monkeypatch.setattr(settings_module, 'datetime', FakeDatetime)
     monkeypatch.setenv('TZ', tz)
     assert settings_module.default_region() == expected
     assert Settings.load().region == expected
     config.write_text(json.dumps({'region': 'tw'}))
     assert Settings.load().region == 'tw'
+
+
+def test_empty_xdg_variables_fall_back_to_home(monkeypatch):
+    from pathlib import Path
+    monkeypatch.setattr(settings_module.system, 'WINDOWS', False)
+    monkeypatch.setenv('XDG_CONFIG_HOME', '')
+    monkeypatch.setenv('XDG_DATA_HOME', '')
+    monkeypatch.setenv('XDG_CACHE_HOME', '')
+    assert settings_module.config_dir() == Path.home() / '.config/scuffle'
+    assert settings_module.data_dir() == Path.home() / '.local/share/scuffle'
+    assert settings_module.cache_dir() == Path.home() / '.cache/scuffle'

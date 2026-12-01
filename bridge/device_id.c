@@ -1,6 +1,4 @@
-/* Reproduce LoginBrowserClientHandler's Device-Id from the Wine prefix.
- * The result matched all 23 fields of the game's serialized logon request.
- * Source addresses: 110d6130, 110d6370, 110d6530, 110d6910, 110d6af0.
+/* Reproduce the 23-field Device-Id from the Wine prefix.
  * A fresh prefix receives its own persistent identity. Existing identities
  * are preserved. The result goes only to a captured pipe.
  */
@@ -17,8 +15,8 @@
 
 static const char identity_path[] = "Software\\Blizzard Entertainment\\Battle.net\\Identity";
 
-/* 110d6130 uses SystemFunction036, then CryptGenRandom, to create 64 bytes.
- * Fail if both strong sources fail instead of using its time-seeded fallback. */
+/* Try SystemFunction036, then CryptGenRandom, to create 64 bytes.
+ * Fail if both strong sources fail instead of using a time-seeded fallback. */
 static int random_identity(BYTE identity[64]) {
     typedef BOOLEAN (WINAPI *RandomBytes)(PVOID, ULONG);
     HMODULE module = GetModuleHandleW(L"advapi32.dll");

@@ -69,7 +69,9 @@ def program() -> Path | None:
     if getattr(sys, 'frozen', False) and system.WINDOWS:
         return Path(sys.executable)
     appimage = os.environ.get('APPIMAGE')
-    return Path(appimage) if appimage and Path(appimage).is_file() else None
+    if not appimage or not system.in_appimage():
+        return None
+    return Path(appimage) if Path(appimage).is_file() else None
 
 
 def can_install() -> bool:
@@ -231,7 +233,10 @@ def _swap(running: Path, staged: Path) -> None:
             os.replace(backup, running)
             raise
     else:
-        os.link(running, backup)
+        try:
+            os.link(running, backup)
+        except OSError:
+            pass            # non-POSIX filesystems such as FAT32/exFAT do not support hard links
         os.replace(staged, running)
 
 

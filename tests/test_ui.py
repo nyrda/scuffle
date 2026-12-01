@@ -1682,7 +1682,7 @@ def test_diagnostics_copy_a_report_and_open_the_proton_log_once_there_is_one(qt,
     page = window.settings_page
     window.open_settings('diagnostics')
     assert page.focus_chain()[-1 - len(page.log_buttons):] == [page.copy_button, *page.log_buttons]
-    if page.log_buttons:
+    if page.open_log is not None:
         assert not page.open_log.isEnabled() and page.log_note.isVisibleTo(page)
         log = log_dir() / 'steam-battlenet.log'
         log.parent.mkdir(parents=True)
@@ -1692,6 +1692,13 @@ def test_diagnostics_copy_a_report_and_open_the_proton_log_once_there_is_one(qt,
         assert page.open_log.isEnabled() and not page.log_note.isVisibleTo(page)
         page.open_log.click()
         assert opened == [str(log)]
+    else:
+        log_dir().mkdir(parents=True, exist_ok=True)
+        page.show_section('general')
+        page.show_section('diagnostics')
+        assert page.open_logs.isEnabled()
+        page.open_logs.click()
+        assert opened == [str(log_dir())]
     qt.clipboard().setText('')
     page.copy_button.setFocus()
     QTest.keyClick(page.copy_button, Qt.Key_Space)
@@ -2829,7 +2836,8 @@ def test_import_page_shows_detected_regions_and_space_note(qt, tmp_path):
     from scuffle.ui import pages
     page = pages.ImportPage()
     assert any('free disk space' in lbl.text() for lbl in page.findChildren(QLabel))
-    found = Found(path=tmp_path / 'World of Warcraft', clients=['wow', 'wow_classic_era'],
+    found = Found(path=tmp_path / 'World of Warcraft',
+                  clients={'wow': '_retail_', 'wow_classic_era': '_classic_era_'},
                   regions={'wow': 'us', 'wow_classic_era': 'eu'})
     page.start('wow', '')
     page.add(found, select=True)
@@ -2854,3 +2862,32 @@ def test_idle_tray_slows_refresh_timer_and_restores_it_on_show(qt, window, tmp_p
     window.phases.clear()
     window.refresh()
     assert window.refresh_timer.interval() == 60_000
+
+
+def test_unplugged_library_drive_does_not_crash_window_refresh(qt, window, tmp_path):
+    window.settings.root = str(tmp_path / 'unmounted-drive/Games/Scuffle')
+    window.open_library()
+    assert window.free_space() is None
+    window.refresh()
+    assert window.client_page.storage.free.text() == 'Drive unavailable'
+
+
+def test_sign_in_from_sidebar_shows_error_banner_when_launcher_fails(qt, window, tmp_path, monkeypatch):
+    from scuffle.launch import LaunchError
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    installed(window, monkeypatch, ['wow'])
+    monkeypatch.setattr(window, 'launcher', lambda: (_ for _ in ()).throw(LaunchError('No Proton build was found.')))
+    window.sign_in_from_sidebar()
+    wait_until(qt, lambda: not window._signing_in)
+    assert 'No Proton build was found.' in window.client_page.banner.text.text()
+
+
+def test_choosing_folder_on_first_start_preserves_missing_proton_startup_notice(qt, window, tmp_path):
+    window.startup_notices = [
+        (lambda: True, 'No Proton build was found.', 'info', 'Launch settings', lambda: None),
+    ]
+    window.notify('Choose an installation folder before installing a client.', 'info', client='')
+    window.settings.root = str(tmp_path / 'games')
+    window.on_settings_saved()
+    assert 'No Proton build was found.' in window.client_page.banner.text.text()

@@ -1,6 +1,7 @@
 """The diagnostics report: what it tells, and the private data it never carries."""
 import json
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -135,10 +136,29 @@ def test_the_report_tells_where_a_sign_in_happens(home, monkeypatch):
 def test_installed_as_identifies_extracted_appimage(monkeypatch):
     monkeypatch.setattr(system, 'WINDOWS', False)
     monkeypatch.delenv('APPIMAGE', raising=False)
-    monkeypatch.setenv('APPDIR', '/opt/scuffle')
+    monkeypatch.setenv('APPDIR', '/tmp/unrelated-appimage')
+    assert diagnostics.installed_as() not in {'AppImage', 'extracted AppImage'}
+    monkeypatch.setenv('APPDIR', str(Path(sys.executable).resolve().parent))
     assert diagnostics.installed_as() == 'extracted AppImage'
     monkeypatch.setenv('APPIMAGE', '/home/user/Applications/Scuffle.AppImage')
     assert diagnostics.installed_as() == 'AppImage'
+
+
+def test_diagnostics_scrubs_cookie_headers_long_battletags_and_bounds_game_logs(home):
+    games = data_dir() / 'logs/games'
+    games.mkdir(parents=True)
+    # Large log with a secret header and long BattleTag near the tail.
+    payload = ('noise line\n' * 10000) + (
+        'Cookie: sid=short123\n'
+        'Authorization: Bearer abc\n'
+        'ok line for Hero#12345678\n'
+    )
+    (games / 'wow-2026-01-01.log').write_text(payload)
+    text = diagnostics.report(Settings(), None, [])
+    assert 'short123' not in text
+    assert 'Bearer abc' not in text
+    assert 'Hero#12345678' not in text
+    assert '<battletag>' in text
 
 
 def test_a_report_comes_together_when_its_sources_are_missing_or_broken(home):

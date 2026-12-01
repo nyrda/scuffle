@@ -53,7 +53,7 @@ class Bus(QObject):
     job_changed = Signal(object)
     sign_in_requested = Signal(str, object)     # the address, and the browser session kept for the account
     updates_checked = Signal(dict)
-    game_started = Signal(str, int)      # client, Unix time started (keeps settings mutation on the UI thread)
+    game_started = Signal(str, object)   # client, Unix time started (keeps settings mutation on the UI thread)
     launch_phase = Signal(str, str)      # client, phase text
     self_update_found = Signal(object)   # a newer release of Scuffle, or None
     self_update_progress = Signal(int, int)
@@ -301,7 +301,6 @@ class MainWindow(QMainWindow):
         self.update_timer.start(CHECK_INTERVAL * 1000)
         self.next_startup_notice()
 
-
     def has_proton(self) -> bool:
         from ..runtime.proton import find_protons, is_proton
         if self.settings.proton and is_proton(Path(self.settings.proton)):
@@ -312,7 +311,8 @@ class MainWindow(QMainWindow):
         """Whether the window is hidden in the tray with nothing active that needs 1-second updates."""
         if not self._in_tray:
             return False
-        if self.phases or self._running or self.closing or self.waiters or self.self_state:
+        if self.phases or self._running or self.closing or self.waiters \
+                or self.self_state in {'waiting', 'downloading'}:
             return False
         if self.downloads and (bool(self.downloads.moving and self.downloads.moving.active)
                                or any(j.status in {RUNNING, QUEUED} or (j.status == PAUSED and j.held)
@@ -637,9 +637,15 @@ class MainWindow(QMainWindow):
             return 'Update available', 'attention'
         return 'Ready', 'good'
 
-    def free_space(self) -> int:
+    def free_space(self) -> int | None:
         root = self.library.root
-        return shutil.disk_usage(root if root.exists() else root.parent).free
+        for candidate in (root, root.parent):
+            if candidate.exists():
+                try:
+                    return shutil.disk_usage(candidate).free
+                except OSError:
+                    return None
+        return None
 
     def facts(self, code: str) -> list[tuple[str, str]]:
         state = self.library.state(code) if self.library else None
@@ -1569,7 +1575,6 @@ class MainWindow(QMainWindow):
         """Sign in to a Battle.net account through the browser. A second one is added and becomes active."""
         if not self.can_sign_in():
             return
-        launcher = self.launcher()
         state = self.library.state(self.library.installed()[0])
         version = int(state['version'].rsplit('.', 1)[-1])
         self._signing_in = True
@@ -1577,6 +1582,7 @@ class MainWindow(QMainWindow):
 
         def work():
             try:
+                launcher = self.launcher()
                 launcher.sign_in(version, self.request_sign_in)
                 post(self.bus.task_finished, '', '')
             except Exception as error:
@@ -2063,7 +2069,10 @@ class MainWindow(QMainWindow):
         if changed and not self.folder_lock():
             self.open_library()
             self.measure_storage()
-            self.clear_notice('')
+            current = self.messages.get('')
+            if current and current[0] == 'Choose an installation folder before installing a client.':
+                self.clear_notice('')
+                self.next_startup_notice()
         if self.settings.region != self._catalog_region:
             # Versions differ by region. The cached list for it shows until it is checked.
             self._catalog_region = self.settings.region
@@ -2438,7 +2447,8 @@ class MainWindow(QMainWindow):
         detail = ('Its crash report is in the Errors folder of its game folder.' if crash_report else
                   f'It ended with signal {-exit_code}.' if exit_code < 0 else
                   f'It exited with code {events.exit_text(exit_code)}.')
-        detail += ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
+        if not system.WINDOWS:
+            detail += ' Its output is in the games folder of the logs, under Settings, Diagnostics.'
         self.tell(code, f'{catalog.get(code).label} quit unexpectedly', detail)
 
 

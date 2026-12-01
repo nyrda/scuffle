@@ -192,6 +192,7 @@ def test_inspect_reads_regions_from_build_info_and_client_region_maps_them(tmp_p
         'CDN Path!STRING:0|CDN Hosts!STRING:0|CDN Servers!STRING:0|Tags!STRING:0|Armadillo!STRING:0|'
         'Last Activated!STRING:0|Version!STRING:0|KeyRing!HEX:16|Product!STRING:0\n'
         'us|1|00|00|00|0|tpr/wow|h|s|t||now|12.1.5.70575||wow\n'
+        'eu|0|00|00|00|0|tpr/wow|h|s|t||now|12.1.5.70575||wow\n'
         'kr|1|00|00|00|0|tpr/wow|h|s|t||now|1.15.7.1||wow_classic_era\n'
         'unknown|1|00|00|00|0|tpr/wow|h|s|t||now|12.0.0.1||wowt\n'
     )

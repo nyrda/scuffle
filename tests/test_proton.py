@@ -54,3 +54,24 @@ def test_find_protons_discovers_extra_steam_libraries_flatpak_snap_heroic_and_bo
 
     found = {item.name for item in proton.find_protons()}
     assert {'Proton 9.0 (Beta)', 'GE-Proton9-20', 'GE-Proton9-21', 'GE-Proton9-22', 'soda-9.0'} <= found
+
+
+def test_find_protons_skips_unreadable_directory_and_reads_extra_compat_env(tmp_path, monkeypatch):
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.delenv('XDG_DATA_HOME', raising=False)
+    monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: home))
+
+    blocked = home / '.steam/root/compatibilitytools.d'
+    blocked.mkdir(parents=True)
+    extra_compat = tmp_path / 'nix-proton'
+    make_proton(extra_compat / 'GE-Proton10-Nix')
+    monkeypatch.setenv('STEAM_EXTRA_COMPAT_TOOLS_PATHS', str(extra_compat))
+
+    blocked.chmod(0o000)
+    try:
+        found = {item.name for item in proton.find_protons()}
+    finally:
+        blocked.chmod(0o755)
+    assert 'GE-Proton10-Nix' in found

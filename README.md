@@ -72,10 +72,11 @@ Nix installs are only notified, since the package manager owns the files.
 - **In Scuffle.** The first **Play** opens Battle.net's own sign-in page inside
   Scuffle, with its address above it. Scuffle never reads the page or what you
   type, and never touches Battle.net's own saved login. It reads only the final
-  redirect address and Battle.net's cookies, stores them with `0600` owner-only
-  permissions under `~/.local/share/scuffle/session` using DPAPI (Windows DPAPI
-  natively, or Wine's DPAPI via the open-source C helper in `bridge/` on Linux),
-  and renews expired game sessions automatically.
+  redirect address and Battle.net's cookies, stores them using DPAPI (Windows
+  DPAPI natively under `%LOCALAPPDATA%\Scuffle\session`, or Wine's DPAPI via
+  the open-source C helper in `bridge/` with `0600` owner-only permissions
+  under `~/.local/share/scuffle/session` on Linux), and renews expired game
+  sessions automatically.
 - **In your own browser.** Click **Use my browser instead** for a password
   manager or security key. After signing in, the browser stops on
   `http://localhost:0/?ST=...`. Copy that address and switch back to Scuffle.
@@ -97,10 +98,11 @@ without downloading it again, optionally copies `WTF` and `Interface`, and
 leaves your Battle.net folder untouched so you can try Scuffle alongside it.
 
 On Linux, Scuffle finds Proton builds in Steam (native, Flatpak and Snap,
-including extra Steam libraries), Heroic, Bottles, Lutris and
-`~/.local/share/umu/compatibilitytools`, and shares one Wine prefix in
-`~/.local/share/scuffle/prefix`. Scuffle keeps settings in `~/.config/scuffle`,
-data and logs in `~/.local/share/scuffle`, and cache in `~/.cache/scuffle`.
+including extra Steam libraries and `STEAM_EXTRA_COMPAT_TOOLS_PATHS`), Heroic,
+Lutris, Bottles (Proton runners) and `~/.local/share/umu/compatibilitytools`,
+and shares one Wine prefix in `~/.local/share/scuffle/prefix`. Scuffle keeps
+settings in `~/.config/scuffle`, data and logs in `~/.local/share/scuffle`, and
+cache in `~/.cache/scuffle`.
 
 ## Features
 
@@ -146,8 +148,8 @@ source, and progress prints to stderr as JSON lines.
 
 **Copy diagnostics** in **Settings › Diagnostics** (or `scuffle diagnostics`)
 produces a plain-text report with credentials, account names and your home path
-removed. **Open logs folder** holds `scuffle.log` and the last ten runs per
-client. Paste the report in an
+removed. **Open logs folder** holds `scuffle.log` (and on Linux, the last ten
+runs per client). Paste the report in an
 [issue](https://github.com/nyrda/scuffle/issues).
 
 ## Development and license

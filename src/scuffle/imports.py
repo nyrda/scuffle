@@ -146,8 +146,15 @@ def inspect(folder: Path, where: str = '') -> Found:
     except (OSError, FormatError, UnicodeDecodeError):
         rows = []
     listed = {row.get('Product', '') for row in rows}
-    branches = {row.get('Product', ''): branch for row in rows
-                if (branch := row.get('Branch', '').strip().lower()) in REGIONS}
+    branches: dict[str, str] = {}
+    for active_only in (False, True):
+        for row in rows:
+            if active_only and row.get('Active', '').strip() != '1':
+                continue
+            code = row.get('Product', '')
+            branch = row.get('Branch', '').strip().lower()
+            if code and branch in REGIONS:
+                branches[code] = branch
     clients = {}
     try:
         with os.scandir(folder) as entries:

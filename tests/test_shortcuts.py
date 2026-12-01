@@ -37,8 +37,13 @@ def program(tmp_path, monkeypatch):
 @linux
 def test_a_shortcut_runs_the_profiles_scuffle_rather_than_the_store_path(program, monkeypatch):
     assert shortcuts.program() == [str(program)]
-    # Under an AppImage the image's own file is the stable path.
+    # An APPIMAGE inherited from another AppImage is ignored unless Python runs inside its APPDIR.
+    monkeypatch.setenv('APPIMAGE', '/home/me/Apps/Other.AppImage')
+    monkeypatch.delenv('APPDIR', raising=False)
+    assert shortcuts.program() == [str(program)]
+    # Under Scuffle's own AppImage the image's own file is the stable path.
     monkeypatch.setenv('APPIMAGE', '/home/me/Apps/Scuffle.AppImage')
+    monkeypatch.setenv('APPDIR', str(Path(sys.executable).resolve().parent))
     assert shortcuts.shortcut_command('wow', wait=True) == [
         '/home/me/Apps/Scuffle.AppImage', 'play', 'wow', '--shortcut', '--wait']
     # A package wrapper for an extracted AppImage names itself through SCUFFLE_EXEC.

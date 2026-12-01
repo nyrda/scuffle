@@ -3,6 +3,7 @@ import hashlib
 import http.server
 import json
 import os
+from pathlib import Path
 import sys
 import threading
 
@@ -72,7 +73,16 @@ def running(tmp_path, monkeypatch):
     path.write_bytes(program_text(CURRENT))
     path.chmod(0o755)
     monkeypatch.setenv('APPIMAGE', str(path))
+    monkeypatch.setenv('APPDIR', str(Path(sys.executable).resolve().parent))
     return path
+
+
+def test_inherited_appimage_from_another_app_is_ignored(tmp_path, monkeypatch):
+    foreign = tmp_path / 'OtherApp.AppImage'
+    foreign.write_bytes(b'not scuffle')
+    monkeypatch.setenv('APPIMAGE', str(foreign))
+    monkeypatch.setenv('APPDIR', str(tmp_path / 'other-mount'))
+    assert selfupdate.program() is None and not selfupdate.can_install()
 
 
 def siblings(path):

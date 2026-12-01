@@ -120,11 +120,17 @@ def open_browser(url: str) -> None:
 
 
 def select_proton(settings: Settings) -> Proton:
+    from .runtime.proton import is_proton
     found = find_protons()
     if settings.proton:
         chosen = Path(settings.proton)
         match = next((p for p in found if p.path == chosen), None)
-        return match or Proton(chosen.name, chosen)
+        if match is not None:
+            return match
+        if not is_proton(chosen):
+            raise LaunchError(f'The chosen Proton build was not found at {chosen}. '
+                              'Choose another in Settings, Launch.')
+        return Proton(chosen.name, chosen)
     if not found:
         raise LaunchError('No Proton build was found. Install one with Steam, ProtonUp or your launcher of choice.')
     return max(found, key=lambda p: p.built)

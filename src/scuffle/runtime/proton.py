@@ -46,8 +46,8 @@ def _steam_libraries(roots: list[Path]) -> list[Path]:
 
 def compatibility_dirs() -> list[Path]:
     home = Path.home()
-    data = Path(os.environ.get('XDG_DATA_HOME', home / '.local/share'))
-    config = Path(os.environ.get('XDG_CONFIG_HOME', home / '.config'))
+    data = Path(os.environ.get('XDG_DATA_HOME') or home / '.local/share')
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
     steam_roots = [
         home / '.steam/root', home / '.steam/steam', data / 'Steam',
         home / '.var/app/com.valvesoftware.Steam/data/Steam',
@@ -57,6 +57,7 @@ def compatibility_dirs() -> list[Path]:
     all_steam = steam_roots + _steam_libraries(steam_roots)
     dirs = [root / 'compatibilitytools.d' for root in steam_roots]
     dirs += [root / 'steamapps/common' for root in all_steam]
+    dirs += [Path(entry) for entry in os.environ.get('STEAM_EXTRA_COMPAT_TOOLS_PATHS', '').split(os.pathsep) if entry]
     dirs += [Path('/usr/share/steam/compatibilitytools.d'), Path('/usr/local/share/steam/compatibilitytools.d')]
     dirs += [
         data / 'umu/compatibilitytools',
@@ -85,7 +86,11 @@ def is_proton(path: Path) -> bool:
 def find_protons() -> list[Proton]:
     found, seen = [], set()
     for directory in compatibility_dirs():
-        for candidate in sorted(directory.iterdir()):
+        try:
+            entries = sorted(directory.iterdir())
+        except OSError:
+            continue
+        for candidate in entries:
             try:
                 if candidate.resolve() in seen or not is_proton(candidate):
                     continue
@@ -98,7 +103,7 @@ def find_protons() -> list[Proton]:
 
 def find_umu() -> Path | None:
     home = Path.home()
-    data = Path(os.environ.get('XDG_DATA_HOME', home / '.local/share'))
+    data = Path(os.environ.get('XDG_DATA_HOME') or home / '.local/share')
     for candidate in [shutil.which('umu-run'), home / '.local/bin/umu-run', '/usr/bin/umu-run',
                       data / 'faugus-launcher/umu-run', data / 'lutris/runtime/umu/umu-run']:
         if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):

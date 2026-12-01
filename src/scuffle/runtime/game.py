@@ -147,8 +147,8 @@ class LinuxRuntime(GameRuntime):
             loader = Path(os.readlink(f'/proc/{pid}/exe'))
         except OSError:
             return NOT_RUNNING
-        wine = next((folder / 'bin' / 'wine' for folder in loader.parents
-                     if Path(f'/proc/{pid}/root{folder}/bin/wine').is_file()), None)
+        wine = next((folder / 'bin' / binary for folder in loader.parents for binary in ('wine64', 'wine')
+                     if Path(f'/proc/{pid}/root{folder}/bin/{binary}').is_file()), None)
         if wine is None:
             raise RuntimeFailure('The game\'s Wine was not found. Hold Shift to force quit.')
         if not Path(f'/proc/{pid}/root{self.bridge_executable}').is_file():

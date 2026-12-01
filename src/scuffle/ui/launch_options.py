@@ -231,17 +231,21 @@ class LaunchSettings(QWidget):
 
     def load(self, settings: Settings) -> None:
         self._loading = True
-        self.proton.clear()
-        found = find_protons()
-        newest = self.chosen_proton('')
-        self.proton.addItem(f'Newest installed build, {newest.name}' if newest else 'Newest installed build', '')
-        for proton in found:
-            self.proton.addItem(proton.name, str(proton.path))
-        index = self.proton.findData(settings.proton)
-        if index < 0 and settings.proton:
-            self.proton.addItem(Path(settings.proton).name, settings.proton)
-            index = self.proton.count() - 1
-        self.proton.setCurrentIndex(max(index, 0))
+        self.proton.blockSignals(True)
+        try:
+            self.proton.clear()
+            found = find_protons()
+            newest = self.chosen_proton('')
+            self.proton.addItem(f'Newest installed build, {newest.name}' if newest else 'Newest installed build', '')
+            for proton in found:
+                self.proton.addItem(proton.name, str(proton.path))
+            index = self.proton.findData(settings.proton)
+            if index < 0 and settings.proton:
+                self.proton.addItem(Path(settings.proton).name, settings.proton)
+                index = self.proton.count() - 1
+            self.proton.setCurrentIndex(max(index, 0))
+        finally:
+            self.proton.blockSignals(False)
         # Text that is still being corrected stays when Settings opens again.
         keep = self._loaded is not None and self.unsaved()
         options = self._loaded = settings.linux_launch

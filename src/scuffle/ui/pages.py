@@ -834,10 +834,15 @@ class SettingsPage(Page):
         launch.addWidget(self.launch_empty)
 
         # Diagnostics
-        grid = self.card(self.section_layouts['diagnostics'], 'Diagnostics',
-                         'For a bug report: versions, the system, Proton and umu-run, these settings, the installed '
-                         'clients, the downloads and the end of the Proton log. Your sign-in, account names and '
-                         'ids, home folder and user name are left out.')
+        diagnostics_intro = (
+            'For a bug report: versions, the system, these settings, the installed clients and the downloads. '
+            'Your sign-in, account names and ids, home folder and user name are left out.'
+            if sys.platform == 'win32' else
+            'For a bug report: versions, the system, Proton and umu-run, these settings, the installed '
+            'clients, the downloads and the end of the Proton log. Your sign-in, account names and '
+            'ids, home folder and user name are left out.'
+        )
+        grid = self.card(self.section_layouts['diagnostics'], 'Diagnostics', diagnostics_intro)
         self.copy_button = fixed(QPushButton('Copy diagnostics'))
         self.copy_button.setToolTip('Copies the report to the clipboard, ready to paste into an issue')
         self.copy_button.clicked.connect(self.request_diagnostics)

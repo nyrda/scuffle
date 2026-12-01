@@ -10,6 +10,17 @@ from typing import Callable
 
 WINDOWS = sys.platform == 'win32'
 
+
+def in_appimage() -> bool:
+    """Whether this Python interpreter runs inside the bundle named by APPDIR."""
+    appdir = os.environ.get('APPDIR')
+    if not appdir:
+        return False
+    try:
+        return Path(sys.executable).resolve().is_relative_to(Path(appdir).resolve())
+    except OSError:
+        return False
+
 if WINDOWS:
     import msvcrt
 else:
@@ -200,6 +211,13 @@ def _windows_processes() -> list[tuple[int, str, str]]:
     import ctypes
     from ctypes import wintypes
     psapi, kernel32 = ctypes.WinDLL('psapi'), ctypes.WinDLL('kernel32')
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
     ids = (wintypes.DWORD * 4096)()
     needed = wintypes.DWORD()
     if not psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(needed)):
