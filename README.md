@@ -4,10 +4,10 @@ Scuffle installs, updates and launches the public World of Warcraft clients
 without the Battle.net app. One folder holds every installed client, and the
 content they share is stored once.
 
-![Scuffle with World of Warcraft ready to play and Classic Era updating](docs/screenshot.png)
+![Scuffle with World of Warcraft: Forever ready to play and Classic Era updating](docs/screenshot.png)
 
-- Every public client: Retail, Mists of Pandaria Classic, Burning Crusade
-  Anniversary, Classic Era (Hardcore and Season of Discovery), Forever, plus
+- Every public client: Forever, Retail, Mists of Pandaria Classic, Burning
+  Crusade Anniversary, Classic Era (Hardcore and Season of Discovery), plus
   PTRs and betas.
 - Pause and resume download queue that survives restarts, speed limit, optional
   automatic updates and cleanup of unused content.

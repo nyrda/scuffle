@@ -223,7 +223,7 @@ def test_a_first_start_without_a_network_lists_the_clients_with_blizzards_instal
     uids = {row['tact_product']: uid for uid, row in fragment()['installs'].items()}
     shown = catalog.clients()
     assert [c.code for c in shown if c.category == catalog.LIVE] == [
-        'wow', 'wow_classic', 'wow_anniversary', 'wow_classic_era', 'wowf']
+        'wowf', 'wow', 'wow_classic', 'wow_anniversary', 'wow_classic_era']
     assert {c.code for c in shown if c.test} == {'wowt', 'wowxptr', 'wow_beta', 'wow_classic_ptr',
                                                  'wow_classic_era_ptr', 'wow_classic_beta'}
     for client in shown:

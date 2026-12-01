@@ -30,10 +30,10 @@ OUTPUT = Path(__file__).parent.parent / 'docs/screenshot.png'
 SIZE = (1180, 720)
 DAY = int(datetime(2026, 10, 29, 20, 0).timestamp())
 INSTALLED = {      # client: (folder, size in bytes)
+    'wowf': ('_forever_', 91_200_000_000),
     'wow': ('_retail_', 133_100_000_000),
     'wow_classic': ('_classic_', 81_400_000_000),
     'wow_classic_era': ('_classic_era_', 31_800_000_000),
-    'wowf': ('_forever_', 91_200_000_000),
 }
 
 
@@ -47,7 +47,7 @@ def main() -> None:
     window = screens.ui.MainWindow()
     window.check_updates = lambda: None
     window.free_space = lambda: 1_240_000_000_000     # the same on every machine
-    screens.fake_installed(window, 'wow')       # an installation folder in the throwaway home
+    screens.fake_installed(window, 'wowf')      # an installation folder in the throwaway home
     window.settings.region = 'us'
     window.settings.hidden_clients = []
     window.library.installed = lambda: list(INSTALLED)
@@ -60,14 +60,14 @@ def main() -> None:
     login = screens.fake_login(window.vault(), 1)
     login.save_battle_tag('Adventurer#1234')
     login.save_accounts(1, [{'id': 11, 'name': 'ADVENTURER', 'region': 'US'}])
-    # Classic Era updates in the bar below while World of Warcraft is ready to play.
+    # Classic Era updates in the bar below while Forever is ready to play.
     job = Job('wow_classic_era', 'update', status=RUNNING, stage='downloading',
               done_bytes=2_300_000_000, total_bytes=5_900_000_000, speed=48_000_000)
     window.downloads.jobs[:] = [job, Job('wow_classic', 'update', status=QUEUED, total_bytes=1_200_000_000)]
     window.downloads._current = job
     window.clear_notice('')
     window.populate()
-    window.client_list.select('wow')
+    window.client_list.select('wowf')
     window.resize(*SIZE)
     window.show()
     window.refresh()
