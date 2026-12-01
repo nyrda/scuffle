@@ -1,8 +1,9 @@
 # Scuffle
 
 Scuffle installs, updates and launches the public World of Warcraft clients
-without the Battle.net app. One folder holds every installed client, and the
-content they share is stored once.
+without the Battle.net app. It skips Battle.net's own client, which often breaks
+under Wine and Proton, and keeps every installed WoW client in one folder so
+shared content is stored once.
 
 ![Scuffle with World of Warcraft: Forever ready to play and Classic Era updating](docs/screenshot.png)
 
@@ -43,8 +44,10 @@ yay -S scuffle-bin   # or scuffle, to build from source
 
 **Linux (AppImage)**: runs on Ubuntu 22.04+, Fedora, Arch and SteamOS. Python,
 Qt, `umu-launcher` and the Wine bridge are bundled. Proton still comes from
-Steam, ProtonUp or another launcher. Needs FUSE (`fuse3`), or run with
-`--appimage-extract-and-run`.
+Steam, ProtonUp-Qt, ProtonPlus or another launcher (non-Steam installs can put
+GE-Proton under `~/.local/share/umu/compatibilitytools`). Keep the AppImage in a
+permanent folder such as `~/Applications` so shortcuts and self-updates stay
+valid. Needs FUSE (`fuse3`), or run with `--appimage-extract-and-run`.
 
 ```sh
 chmod +x Scuffle-<version>-x86_64.AppImage
@@ -69,9 +72,10 @@ Nix installs are only notified, since the package manager owns the files.
 - **In Scuffle.** The first **Play** opens Battle.net's own sign-in page inside
   Scuffle, with its address above it. Scuffle never reads the page or what you
   type, and never touches Battle.net's own saved login. It reads only the final
-  redirect address and Battle.net's cookies, keeps them encrypted with DPAPI
-  and owner-only permissions under `~/.local/share/scuffle/session`, and renews
-  expired game sessions automatically.
+  redirect address and Battle.net's cookies, stores them with `0600` owner-only
+  permissions under `~/.local/share/scuffle/session` using DPAPI (Windows DPAPI
+  natively, or Wine's DPAPI via the open-source C helper in `bridge/` on Linux),
+  and renews expired game sessions automatically.
 - **In your own browser.** Click **Use my browser instead** for a password
   manager or security key. After signing in, the browser stops on
   `http://localhost:0/?ST=...`. Copy that address and switch back to Scuffle.
@@ -92,9 +96,11 @@ Bottles, Steam and Windows folders, copies content that matches the live build
 without downloading it again, optionally copies `WTF` and `Interface`, and
 leaves your Battle.net folder untouched so you can try Scuffle alongside it.
 
-On Linux, Scuffle finds Proton builds in the usual places (such as
-`~/.steam/root/compatibilitytools.d`) and shares one Wine prefix in
-`~/.local/share/scuffle/prefix`.
+On Linux, Scuffle finds Proton builds in Steam (native, Flatpak and Snap,
+including extra Steam libraries), Heroic, Bottles, Lutris and
+`~/.local/share/umu/compatibilitytools`, and shares one Wine prefix in
+`~/.local/share/scuffle/prefix`. Scuffle keeps settings in `~/.config/scuffle`,
+data and logs in `~/.local/share/scuffle`, and cache in `~/.cache/scuffle`.
 
 ## Features
 

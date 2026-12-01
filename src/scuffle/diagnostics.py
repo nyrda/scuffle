@@ -158,6 +158,8 @@ def windows_file_version(path: str) -> str:
 def installed_as() -> str:
     if os.environ.get('APPIMAGE'):
         return 'AppImage'
+    if os.environ.get('APPDIR'):
+        return 'extracted AppImage'
     if getattr(sys, 'frozen', False):
         return 'Windows package' if system.WINDOWS else 'packaged build'
     here = Path(__file__).resolve()
@@ -296,7 +298,9 @@ def sign_in_place(settings: Settings) -> str:
     from .ui import websignin
     if not websignin.available():
         return 'the browser, this build has no browser engine'
-    return 'the browser, by choice' if settings.sign_in_with_browser else "Scuffle's window"
+    if settings.sign_in_with_browser:
+        return 'the browser, by choice'
+    return "Scuffle's window" if websignin.sandbox_works() else "Scuffle's window (unsandboxed)"
 
 
 def automatic_updates(settings: Settings) -> str:

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import catalog, diagnostics, events, memory, move, selfupdate, system
+from . import catalog, diagnostics, events, imports, memory, move, selfupdate, system
 from .instance import InstanceError, exclusive
 from .library import Library, LibraryError, Updater
 from .ngdp.cdn import CDNClient
@@ -31,11 +31,12 @@ def progress(event: dict) -> None:
 
 def updater(library: Library, code: str, args) -> Updater:
     state = library.state(code) or {}
-    region = args.region or state.get('region', 'eu')
+    seed = getattr(args, 'seed_from', None)
+    region = args.region or state.get('region') or (imports.client_region(Path(seed), code) if seed else None) or 'eu'
     locale = args.locale or state.get('locale', 'enUS')
     client = CDNClient(cache_dir(), region, code, workers=args.workers)
     return Updater(library, code, client, region=region, locale=locale,
-                   seed_from=getattr(args, 'seed_from', None), progress=progress)
+                   seed_from=seed, progress=progress)
 
 
 def client_code(code: str) -> str:

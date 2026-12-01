@@ -590,8 +590,17 @@ class DownloadManager:
                     return self.library.recovered_uninstall
                 return self.library.uninstall(job.client, keep_settings=job.keep_settings,
                                               progress=uninstall_progress)
+        seed = Path(job.seed_from) if job.seed_from and job.kind == 'install' else None
+        if seed is not None and not imports.available(seed):
+            # Such as a drive that is not connected now. What is already stored stays for the next try.
+            raise LibraryError(f'The installation to import from is not available: {seed}. Connect its '
+                               'drive and try again, or remove this download and install without it.')
+        # Before the installation folder is created, which could otherwise land inside the source.
+        if seed is not None and imports.overlaps(seed, self.library.root):
+            raise LibraryError('Import from a folder outside the Scuffle installation folder')
         state = self.library.state(job.client) or {}
-        region = state.get('region') or self.settings.region
+        region = state.get('region') or (imports.client_region(seed, job.client) if seed is not None else None) \
+            or self.settings.region
         locale = state.get('locale') or self.settings.locale
         rate = RateSmoother()
         job.speed = 0.0
@@ -613,14 +622,6 @@ class DownloadManager:
                 job.done_bytes = event['encoded_bytes'] - event['missing_bytes']
             self._notify(job)
 
-        seed = Path(job.seed_from) if job.seed_from and job.kind == 'install' else None
-        if seed is not None and not imports.available(seed):
-            # Such as a drive that is not connected now. What is already stored stays for the next try.
-            raise LibraryError(f'The installation to import from is not available: {seed}. Connect its '
-                               'drive and try again, or remove this download and install without it.')
-        # Before the installation folder is created, which could otherwise land inside the source.
-        if seed is not None and imports.overlaps(seed, self.library.root):
-            raise LibraryError('Import from a folder outside the Scuffle installation folder')
         if job.kind == 'install':
             self.library.create()
         elif not state:

@@ -1316,7 +1316,7 @@ What counts:
 | A new version | the update check. `announced_updates` in the settings keeps the last version announced per client, so each version is announced once, also across restarts. A client that updates automatically is not announced. Without consent the notification has the buttons **Update now** and **Always update automatically** |
 | An automatic update finished | as a finished download, titled with the version it reached |
 | A start that failed, or a needed update | the same results the window's banner shows. They matter for a start from the tray |
-| A crash | a file in the game folder's `Errors` folder newer than the start, or, on Windows, a non-zero exit code. On Linux the bridge returns 0 after any game exit, so only the crash report counts there. A Force quit is never a crash |
+| A crash | a file in the game folder's `Errors` folder newer than the start, or a non-zero exit code from the game (written by the bridge on Linux, or read from the game process on Windows). A Force quit is never a crash |
 
 ### Tray
 

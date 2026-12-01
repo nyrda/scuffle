@@ -55,8 +55,9 @@
         '';
         makeWrapperArgs = [
           "--set" "SCUFFLE_BRIDGE" "${bridge}/libexec/wow_auth_bridge.exe"
-          # NixOS needs the Nix build of umu-launcher for its FHS container. nsenter closes a game in it.
-          "--prefix" "PATH" ":" (pkgs.lib.makeBinPath [ pkgs.umu-launcher pkgs.util-linux ])
+          # NixOS needs the Nix build of umu-launcher for its FHS container, steam-run for Proton's Wine,
+          # and nsenter to close a game inside the container.
+          "--prefix" "PATH" ":" (pkgs.lib.makeBinPath [ pkgs.umu-launcher pkgs.util-linux pkgs.steam-run-free ])
         ];
         # A private dbus-daemon carries the notification tests.
         nativeCheckInputs = [ python.pkgs.pytestCheckHook pkgs.dbus ];

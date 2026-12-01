@@ -2395,7 +2395,8 @@ def test_an_automatic_update_says_its_version_when_done_and_its_failure_once(qt,
     window.populate()
     window.client_list.select('wow_classic')        # neither client is on screen
     window.on_updates({'wow': '12.1.5.70575', 'wowf': '12.0.7.1'})
-    wait_until(qt, lambda: all(window.downloads.job(c).status in {DONE, FAILED} for c in ['wow', 'wowf']))
+    wait_until(qt, lambda: len(shown) >= 2 and all(
+        window.downloads.job(c).status in {DONE, FAILED} for c in ['wow', 'wowf']))
     window.on_updates({'wow': False, 'wowf': '12.0.7.1'})         # the next check, half an hour later
     qt.processEvents()
     assert shown == [('wow', 'World of Warcraft updated to 12.1.5.70575', 'Updated automatically. Ready to play.'),
@@ -2775,3 +2776,81 @@ print(diagnostics.sign_in_place(Settings()))
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.splitlines()[-3:] == ['opened the browser', 'embedded False | switch offered False',
                                                'the browser, this build has no browser engine']
+
+
+def test_launch_settings_warns_when_no_proton_is_found_or_chosen_is_missing(qt, tmp_path, monkeypatch):
+    from scuffle import launch
+    from scuffle.runtime.proton import Proton
+    from scuffle.settings import Settings
+    from scuffle.ui import launch_options
+
+    monkeypatch.setattr(launch_options, 'find_protons', lambda: [])
+    monkeypatch.setattr(launch, 'find_protons', lambda: [])
+    section = launch_options.LaunchSettings()
+    section.load(Settings())
+    assert not section.proton_note.isHidden() and 'No Proton build found' in section.proton_note.text()
+
+    section.load(Settings(proton=str(tmp_path / 'gone')))
+    assert not section.proton_note.isHidden() and 'not found' in section.proton_note.text()
+
+    build = tmp_path / 'GE-Proton9-25'
+    (build / 'files/bin').mkdir(parents=True)
+    (build / 'proton').write_text('#!/bin/sh\n')
+    (build / 'files/bin/wine64').write_text('#!/bin/sh\n')
+    found = [Proton(name=build.name, path=build)]
+    monkeypatch.setattr(launch_options, 'find_protons', lambda: found)
+    monkeypatch.setattr(launch, 'find_protons', lambda: found)
+    section.load(Settings())
+    assert section.proton_note.isHidden()
+
+
+def test_banner_action_runs_its_own_callback_when_another_startup_notice_waits(qt, window):
+    ran = []
+    window.startup_notices = [
+        (lambda: True, 'Second notice', 'info', 'Second', lambda: ran.append('second')),
+    ]
+    window.notify('First notice', 'info', 'First', lambda: ran.append('first'), client='')
+    window.client_page.banner.action.click()
+    assert ran == ['first']
+    assert 'Second notice' in window.client_page.banner.text.text()
+
+
+def test_windows_settings_keeps_open_logs_folder_visible(qt, monkeypatch):
+    from scuffle.ui import pages
+    monkeypatch.setattr(pages.sys, 'platform', 'win32')
+    page = pages.SettingsPage()
+    assert page.open_logs is not None and page.open_logs in page.log_buttons
+    assert page.open_log is None and page.log_note is None
+
+
+def test_import_page_shows_detected_regions_and_space_note(qt, tmp_path):
+    from PySide6.QtWidgets import QLabel
+    from scuffle.imports import Found
+    from scuffle.ui import pages
+    page = pages.ImportPage()
+    assert any('free disk space' in lbl.text() for lbl in page.findChildren(QLabel))
+    found = Found(path=tmp_path / 'World of Warcraft', clients=['wow', 'wow_classic_era'],
+                  regions={'wow': 'us', 'wow_classic_era': 'eu'})
+    page.start('wow', '')
+    page.add(found, select=True)
+    assert 'Americas' in page.boxes['wow'].text()
+    assert 'Europe' in page.boxes['wow_classic_era'].text()
+
+
+def test_idle_tray_slows_refresh_timer_and_restores_it_on_show(qt, window, tmp_path, monkeypatch):
+    from scuffle.downloads import DownloadManager
+    monkeypatch.setattr(DownloadManager, '_run', lambda self: None)
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    assert window.refresh_timer.interval() == 1000
+    window.hide_to_tray()
+    assert window.refresh_timer.interval() == 60_000
+    window.show_window()
+    assert window.refresh_timer.interval() == 1000
+    # Active work keeps the 1-second cadence even while hidden in the tray.
+    window.phases['wow'] = 'Running'
+    window.hide_to_tray()
+    assert window.refresh_timer.interval() == 1000
+    window.phases.clear()
+    window.refresh()
+    assert window.refresh_timer.interval() == 60_000

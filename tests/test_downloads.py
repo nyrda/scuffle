@@ -501,3 +501,32 @@ def test_an_import_is_refused_inside_the_installation_folder_or_over_a_download(
         manager.enqueue('wow', 'install', seed_from=source)
     job = manager.job('wow')
     assert job is None or job.seed_from == ''
+
+
+def test_an_import_uses_the_source_clients_region_over_settings_region(managers, tmp_path, monkeypatch):
+    from scuffle import downloads
+    source = tmp_path / 'bnet/World of Warcraft'
+    (source / 'Data/data').mkdir(parents=True)
+    (source / 'Data/data/0000000001.idx').write_bytes(b'x')
+    (source / '_retail_').mkdir()
+    (source / '.build.info').write_text(
+        'Branch!STRING:0|Active!DEC:1|Version!STRING:0|Product!STRING:0\n'
+        'us|1|12.1.5.70575|wow\n'
+    )
+    seen = []
+
+    class DummyUpdater:
+        def __init__(self, library, code, client, *, region, **kwargs):
+            seen.append((code, region))
+        def run(self):
+            return {'complete': True}
+        def close(self):
+            pass
+
+    manager = managers(region='eu')
+    manager.client_factory = lambda code, region: (code, region)
+    monkeypatch.setattr(downloads, 'Updater', DummyUpdater)
+    manager.enqueue('wow', 'install', seed_from=str(source))
+    job = manager._next()
+    manager._execute(job)
+    assert seen == [('wow', 'us')]

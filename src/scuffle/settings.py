@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,34 @@ from .launch_options import ClientOptions, LinuxOptions
 
 MEGABYTE = 1_000_000      # speed limits are in decimal MB/s, like every size and rate shown
 RETRY_AFTER = 3 * 3600    # seconds before an automatic update that failed is tried again for the same version
+
+
+def default_region() -> str:
+    """Best-guess Battle.net region for a first start, from the system timezone."""
+    tz = os.environ.get('TZ', '')
+    if not tz:
+        try:
+            target = os.readlink('/etc/localtime')
+            if 'zoneinfo/' in target:
+                tz = target.split('zoneinfo/', 1)[1]
+        except OSError:
+            pass
+    if tz.startswith(('America/', 'US/', 'Canada/', 'Brazil/', 'Mexico/', 'Pacific/', 'Australia/')):
+        return 'us'
+    if tz in ('Asia/Seoul', 'ROK'):
+        return 'kr'
+    if tz in ('Asia/Taipei', 'ROC'):
+        return 'tw'
+    offset = datetime.now().astimezone().utcoffset()
+    if offset is not None:
+        hours = offset.total_seconds() / 3600
+        if hours <= -3 or hours >= 10:
+            return 'us'
+        if hours == 9:
+            return 'kr'
+        if hours == 8:
+            return 'tw'
+    return 'eu'
 
 
 def config_dir() -> Path:
@@ -95,7 +124,7 @@ class Settings:
         try:
             data = json.loads(cls.path().read_text())
         except FileNotFoundError:
-            return cls()
+            return cls(region=default_region())
         if 'show_test_clients' in data and 'extra_clients' not in data:
             # Earlier versions had one switch for every test client.
             data['extra_clients'] = [c.code for c in catalog.clients() if c.test] if data['show_test_clients'] else []

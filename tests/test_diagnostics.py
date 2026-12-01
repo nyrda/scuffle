@@ -120,12 +120,25 @@ def test_a_report_leaves_out_every_signed_in_battle_net_account(home):
     assert 'Battle.net: signed in, 2 Battle.net accounts, 1 WoW account' in text
 
 
-def test_the_report_tells_where_a_sign_in_happens(home):
+def test_the_report_tells_where_a_sign_in_happens(home, monkeypatch):
     # Only the sign-in window keeps Battle.net's browser session, so a report of daily sign-ins needs this.
     pytest.importorskip('PySide6.QtWebEngineWidgets')
+    from scuffle.ui import websignin
+    monkeypatch.setattr(websignin, 'sandbox_works', lambda: True)
     assert "Sign-in: Scuffle's window\n" in diagnostics.report(Settings(), None, [])
+    monkeypatch.setattr(websignin, 'sandbox_works', lambda: False)
+    assert "Sign-in: Scuffle's window (unsandboxed)\n" in diagnostics.report(Settings(), None, [])
     chosen = diagnostics.report(Settings(sign_in_with_browser=True), None, [])
     assert 'Sign-in: the browser, by choice\n' in chosen
+
+
+def test_installed_as_identifies_extracted_appimage(monkeypatch):
+    monkeypatch.setattr(system, 'WINDOWS', False)
+    monkeypatch.delenv('APPIMAGE', raising=False)
+    monkeypatch.setenv('APPDIR', '/opt/scuffle')
+    assert diagnostics.installed_as() == 'extracted AppImage'
+    monkeypatch.setenv('APPIMAGE', '/home/user/Applications/Scuffle.AppImage')
+    assert diagnostics.installed_as() == 'AppImage'
 
 
 def test_a_report_comes_together_when_its_sources_are_missing_or_broken(home):

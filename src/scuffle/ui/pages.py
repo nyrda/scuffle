@@ -846,20 +846,23 @@ class SettingsPage(Page):
         copy_row.addWidget(self.copy_button)
         copy_row.addStretch()
         self.row(grid, 'Report', copy_row)
-        # Proton writes the only log, so Windows has none to open.
         self.log_buttons: list[QPushButton] = []
+        self.open_log: QPushButton | None = None
+        self.log_note: QLabel | None = None
         if sys.platform != 'win32':
             self.open_log = fixed(QPushButton('Open Proton log'))
             self.open_log.clicked.connect(lambda: (log := newest_proton_log()) and self.reveal(log))
-            self.open_logs = fixed(QPushButton('Open logs folder'))
-            self.open_logs.clicked.connect(lambda: self.reveal(log_dir()))
-            self.log_buttons = [self.open_log, self.open_logs]
-            logs = QHBoxLayout()
-            logs.setSpacing(SPACING)
-            for button in self.log_buttons:
-                logs.addWidget(button)
-            logs.addStretch()
-            self.row(grid, 'Logs', logs)
+            self.log_buttons.append(self.open_log)
+        self.open_logs = fixed(QPushButton('Open logs folder'))
+        self.open_logs.clicked.connect(lambda: self.reveal(log_dir()))
+        self.log_buttons.append(self.open_logs)
+        logs = QHBoxLayout()
+        logs.setSpacing(SPACING)
+        for button in self.log_buttons:
+            logs.addWidget(button)
+        logs.addStretch()
+        self.row(grid, 'Logs', logs)
+        if self.open_log is not None:
             # A disabled button takes no focus, so its reason is written out and not only a tooltip.
             self.log_note = label('', 'small', wrap=True)
             grid.addWidget(self.log_note, grid.rowCount(), 1)
@@ -1211,16 +1214,18 @@ class SettingsPage(Page):
             return
         folder = log_dir()
         try:
-            has_log, has_folder = newest_proton_log() is not None, folder.is_dir()
+            has_log = newest_proton_log() is not None if self.open_log is not None else False
+            has_folder = folder.is_dir()
         except OSError:         # an unreadable folder before Python 3.13 raises instead of saying no
             has_log = has_folder = False
-        reason = '' if has_log else 'No Proton log yet. Turn on Proton log under Launch, then start a game.'
-        self.open_log.setEnabled(not reason)
-        self.open_log.setToolTip(reason or 'Opens the newest run\'s Proton log')
+        if self.open_log is not None and self.log_note is not None:
+            reason = '' if has_log else 'No Proton log yet. Turn on Proton log under Launch, then start a game.'
+            self.open_log.setEnabled(not reason)
+            self.open_log.setToolTip(reason or 'Opens the newest run\'s Proton log')
+            self.log_note.setText(reason)
+            self.log_note.setVisible(bool(reason))
         self.open_logs.setEnabled(has_folder)
         self.open_logs.setToolTip('' if has_folder else 'Scuffle has written no logs yet.')
-        self.log_note.setText(reason)
-        self.log_note.setVisible(bool(reason))
 
     def reveal(self, path: Path) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
@@ -1675,7 +1680,9 @@ class ImportPage(Page):
         content.addWidget(self.title)
         content.addWidget(label('Scuffle copies the game content from an installation you already have, such as '
                                 'Battle.net\'s, and downloads only what it lacks. It only reads that installation '
-                                'and never changes, moves or deletes anything in it, so Battle.net can keep using it.',
+                                'and never changes, moves or deletes anything in it, so Battle.net can keep using it. '
+                                'Importing needs enough free disk space for the copied content until you remove '
+                                'the old copy.',
                                 'muted', wrap=True))
         content.addSpacing(6)
         content.addWidget(label('FOUND INSTALLATIONS', 'group'))
@@ -1813,7 +1820,14 @@ class ImportPage(Page):
                 window.update_tab_order()
         for code, box in self.boxes.items():
             reason = self.blocked.get(code, '')
-            box.setText(f'{catalog.get(code).label} · {reason}' if reason else catalog.get(code).label)
+            region_code = found.regions.get(code) if found else None
+            region_name = REGIONS.get(region_code, '') if region_code else ''
+            parts = [catalog.get(code).label]
+            if region_name:
+                parts.append(region_name)
+            if reason:
+                parts.append(reason)
+            box.setText(' · '.join(parts))
             box.setEnabled(not reason)
             if reason:
                 box.setChecked(False)

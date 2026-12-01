@@ -373,9 +373,10 @@ class Banner(QFrame):
         self.dismissed.emit()
 
     def _run(self):
+        callback = self._callback
         self._dismiss()
-        if self._callback:
-            self._callback()
+        if callback:
+            callback()
 
 
 class FactsCard(QFrame):

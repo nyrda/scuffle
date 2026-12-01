@@ -157,3 +157,19 @@ def test_a_failed_automatic_update_waits_three_hours_unless_a_newer_version_is_o
     assert not settings.failed_recently('wow', '12.0.7.1', 1000 + 3 * 3600)
     assert not settings.failed_recently('wow', '12.0.8.2', 1001)
     assert not settings.failed_recently('wowf', '12.0.7.1', 1001)
+
+
+@pytest.mark.parametrize('tz, expected', [
+    ('America/New_York', 'us'),
+    ('America/Los_Angeles', 'us'),
+    ('Asia/Seoul', 'kr'),
+    ('Asia/Taipei', 'tw'),
+    ('Europe/Berlin', 'eu'),
+    ('UTC', 'eu'),
+])
+def test_default_region_infers_region_from_timezone(monkeypatch, config, tz, expected):
+    monkeypatch.setenv('TZ', tz)
+    assert settings_module.default_region() == expected
+    assert Settings.load().region == expected
+    config.write_text(json.dumps({'region': 'tw'}))
+    assert Settings.load().region == 'tw'

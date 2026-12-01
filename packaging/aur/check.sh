@@ -25,11 +25,12 @@ done
 
 check_common() {
   local pkg=$1
+  local kind=$2
   test "$(scuffle --version)" = "scuffle $version"
   local diag
   diag=$(sudo -u builder env APPIMAGE="$fake_appimage" QT_QPA_PLATFORM=offscreen scuffle diagnostics)
   echo "$diag"
-  grep -q "Scuffle: $version, Python package" <<<"$diag"
+  grep -q "Scuffle: $version, $kind" <<<"$diag"
   grep -q "Sign-in: Scuffle's window" <<<"$diag"
   grep -q "umu-run: umu-launcher" <<<"$diag"
   grep -qx "Exec=/usr/bin/scuffle" /usr/share/applications/scuffle.desktop
@@ -42,7 +43,7 @@ check_common() {
 
 # scuffle-bin runs without multilib and without mingw-w64-gcc.
 (cd "$aur_dir/scuffle-bin" && sudo -u builder makepkg -si --noconfirm)
-check_common scuffle-bin
+check_common scuffle-bin "extracted AppImage"
 sudo -u builder env SCUFFLE_EXEC=/usr/bin/scuffle /opt/scuffle/usr/python/bin/python3.14 -I -B -c \
   'from scuffle import selfupdate, shortcuts; assert not selfupdate.can_install(); assert shortcuts.program() == ["/usr/bin/scuffle"]'
 shopt -s nullglob
@@ -68,7 +69,7 @@ for attempt in 1 2 3; do
   sleep $((5 * attempt))
 done
 (cd "$aur_dir/scuffle" && sudo -u builder makepkg -si --noconfirm)
-check_common scuffle
+check_common scuffle "Python package"
 test -f /usr/lib/scuffle/wow_auth_bridge.exe
 sudo -u builder env SCUFFLE_EXEC=/usr/bin/scuffle python3 -c \
   'from scuffle import selfupdate, shortcuts; assert not selfupdate.can_install(); assert shortcuts.program() == ["/usr/bin/scuffle"]'
