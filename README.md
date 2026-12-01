@@ -54,10 +54,12 @@ chmod +x Scuffle-<version>-x86_64.AppImage
 ./Scuffle-<version>-x86_64.AppImage
 ```
 
-**Nix**: builds Scuffle from source.
+**Nix / NixOS**: builds Scuffle from source. On NixOS you can also add
+`github:nyrda/scuffle` as a flake input and include its `default` package in
+`environment.systemPackages`.
 
 ```sh
-nix profile install github:nyrda/scuffle   # or nix run github:nyrda/scuffle
+nix profile add github:nyrda/scuffle   # or nix run github:nyrda/scuffle
 ```
 
 **Windows**: unpack `Scuffle-<version>-windows-x64.zip` and run `Scuffle.exe`.
