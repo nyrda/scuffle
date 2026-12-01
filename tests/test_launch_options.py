@@ -214,7 +214,7 @@ def test_the_game_runs_inside_the_wrappers_with_the_options_and_the_prefix_witho
         tmp_path, programs, monkeypatch, save_login):
     log = tmp_path / 'calls.jsonl'
     monkeypatch.setenv('FAKE_LOG', str(log))
-    monkeypatch.setenv('UMU_CONTAINER_NSENTER', '1')
+    monkeypatch.setenv('UMU_CONTAINER_NSENTER', '1')       # some launchers export it for everything
     python = '#!' + sys.executable
     umu = executable(programs / 'umu-run', FAKE_UMU.replace('#!PYTHON', python))
     executable(programs / 'fakewrap', FAKE_WRAPPER.replace('#!PYTHON', python))
@@ -243,6 +243,7 @@ def test_the_game_runs_inside_the_wrappers_with_the_options_and_the_prefix_witho
     # Prefix creation runs umu-run alone, with none of the user's variables.
     assert prefix['argv'] == [str(umu), 'createprefix']
     assert 'MANGOHUD' not in prefix['env'] and 'DXVK_HUD' not in prefix['env']
+    assert 'UMU_CONTAINER_NSENTER' not in prefix['env']
     # The game: the user's wrapper, then gamemoderun, then umu-run with the bridge and Wow.exe.
     assert [Path(outer['argv'][0]).name, *outer['argv'][1:3]] == ['fakewrap', '--opt', '--']
     assert Path(outer['argv'][3]).name == 'gamemoderun' and Path(inner['argv'][0]).name == 'gamemoderun'
@@ -259,7 +260,8 @@ def test_the_game_runs_inside_the_wrappers_with_the_options_and_the_prefix_witho
     assert proton_log.name.startswith('wow_classic_era-') and proton_log.suffix == '.proton' and proton_log.is_dir()
     assert env['WINEDEBUG'] == '+loaddll'           # the user's choice beats Scuffle's quiet default
     assert env['WINEPREFIX'] == str(tmp_path / 'prefix') and env['WOW_BROKER_PIPE'] == '1'
-    assert 'UMU_CONTAINER_NSENTER' not in env
+    # Every game joins the running container, so the prefix has one wineserver and one registry.
+    assert env['UMU_CONTAINER_NSENTER'] == '1'
 
 
 def test_a_proton_log_without_a_chosen_wine_debug_leaves_the_channels_to_proton(tmp_path):

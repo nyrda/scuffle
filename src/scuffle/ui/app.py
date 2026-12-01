@@ -89,7 +89,7 @@ class MainWindow(QMainWindow):
         self.move_notice = self.recover_move()
         self.bus = Bus()
         self.updates: dict[str, bool] = {}
-        self.phases: dict[str, str] = {}      # client -> Checking for updates, Signing in, Starting, Running
+        self.phases: dict[str, str] = {}      # client -> Checking for updates, Signing in, Starting, Logging in, Running
         self.closing: dict[str, float] = {}   # client -> when it was asked to close
         self._running: set[str] = set()       # clients whose game runs, whoever started it
         self._running_at = float('-inf')
@@ -440,7 +440,7 @@ class MainWindow(QMainWindow):
         several = bool(known and len(known['game_accounts']) > 1)
         self.game_account_row.setVisible(several)
         if several:
-            chosen = chosen_account(self.settings, known)
+            chosen = chosen_account(self.settings.game_accounts, known)
             self.game_account_button.setText(f"{chosen['name'] if chosen else 'Ask in the game'} ▾")
 
     def choose_game_account(self) -> None:
@@ -453,7 +453,7 @@ class MainWindow(QMainWindow):
         known = self.game_accounts()
         if not known:
             return None
-        chosen = chosen_account(self.settings, known)
+        chosen = chosen_account(self.settings.game_accounts, known)
         menu = QMenu(self.game_account_button)
         ask = menu.addAction('Ask in the game')
         ask.setCheckable(True)
@@ -1438,7 +1438,7 @@ class MainWindow(QMainWindow):
                     return
                 process = self.launcher().play(code, self.request_sign_in, mode=mode,
                                                status=lambda text: post(self.bus.launch_phase, code, text))
-                started = time.time()
+                started = process.started      # the game's start, before it logged on
                 # Before Running, which can end a shortcut's process and save the settings.
                 self.settings.last_played[code] = int(started)
                 post(self.bus.launch_phase, code, 'Running')
