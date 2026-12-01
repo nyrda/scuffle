@@ -915,6 +915,33 @@ def test_a_segment_the_game_compacted_keeps_every_object_at_its_new_place(tmp_pa
             assert casc.read(key) == data
 
 
+def test_an_update_resumes_after_the_game_compacted_away_what_it_had_not_published(tmp_path):
+    # An update appends to the newest segment and publishes only when it ends. A game of another
+    # client that compacts the segment meanwhile knows only the published objects and shortens
+    # the file over the rest, as it did to a Forever update while Retail ran.
+    objects = [blte(os.urandom(400) + bytes([i])) for i in range(12)]
+    keep = objects[::3]
+    forget_and_publish(tmp_path, objects, keep)
+    pending = [blte(os.urandom(400) + bytes([100 + i])) for i in range(3)]
+    with CascStore(tmp_path) as casc:
+        for key, data in pending:
+            casc.put(key, data)
+    before, after = game_compacts(tmp_path, keep)
+    assert after < before
+    with CascStore(tmp_path) as casc:
+        for key, data in keep:
+            assert casc.read(key) == data
+        assert not any(casc.has(key) for key, _ in pending)
+        # The update stores them again and publishes every object.
+        for key, data in pending:
+            casc.put(key, data)
+        casc.publish()
+        assert casc.verify_indexes()
+    with CascStore(tmp_path) as casc:
+        for key, data in [*keep, *pending]:
+            assert casc.read(key) == data
+
+
 def test_an_object_the_game_moved_that_does_not_check_out_still_fails_closed(tmp_path):
     objects = [blte(os.urandom(400) + bytes([i])) for i in range(12)]
     keep = objects[::3]
