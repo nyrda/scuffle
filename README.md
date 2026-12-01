@@ -8,7 +8,7 @@ content they share is stored once.
 
 - Every public client: Forever, Retail, Mists of Pandaria Classic, Burning
   Crusade Anniversary, Classic Era (Hardcore and Season of Discovery), plus
-  PTRs and betas.
+  the PTRs, including the Forever PTR, and betas.
 - Pause and resume download queue that survives restarts, speed limit, optional
   automatic updates and cleanup of unused content.
 - Battle.net's own sign-in page, inside Scuffle or in your browser, with

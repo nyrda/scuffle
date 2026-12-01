@@ -29,6 +29,7 @@ KNOWN_FOLDERS = {
     '_retail_': 'wow', '_classic_': 'wow_classic', '_classic_era_': 'wow_classic_era',
     '_anniversary_': 'wow_anniversary', '_ptr_': 'wowt', '_xptr_': 'wowxptr', '_beta_': 'wow_beta',
     '_classic_ptr_': 'wow_classic_ptr', '_classic_era_ptr_': 'wow_classic_era_ptr', '_forever_': 'wowf',
+    '_classic_beta_': 'wow_classic_beta',       # the Forever PTR, under its old beta's product
 }
 GAME_EXECUTABLE = re.compile(r'wow[a-z0-9-]*\.exe', re.IGNORECASE)
 SETTINGS_FOLDERS = ('WTF', 'Interface')        # settings, keybinds, macros and addons
