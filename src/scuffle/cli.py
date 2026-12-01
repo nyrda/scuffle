@@ -209,10 +209,10 @@ def entrypoint():
     except (LibraryError, OSError, ValueError, InstanceError) as error:
         raise SystemExit(str(error))
     except RuntimeError as error:
-        from .auth.battlenet import BuildRefused, CredentialRejected, TicketRejected
+        from .auth.bgs import BuildRefused, CredentialRejected, TicketRejected
         from .launch import LaunchError
-        from .runtime import RuntimeFailure
         from .runtime.bridge import BridgeError
+        from .runtime.game import RuntimeFailure
         if isinstance(error, (LaunchError, RuntimeFailure, BridgeError,
                               BuildRefused, CredentialRejected, TicketRejected)):
             raise SystemExit(str(error))

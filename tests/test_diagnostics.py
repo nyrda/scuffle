@@ -198,3 +198,22 @@ def test_the_command_line_prints_the_saved_queue_even_with_broken_settings(home,
     assert text.startswith('Scuffle diagnostics\n')
     assert '(wowt): install, failed\n    Error: The CDN did not answer' in text
     assert '(wow): 11.2.5.64253, eu, enUS, not checked' in text
+
+
+def test_cli_entrypoint_turns_known_runtime_errors_into_clean_exit(monkeypatch):
+    from scuffle.auth.bgs import BuildRefused, CredentialRejected, TicketRejected
+    from scuffle.launch import LaunchError
+    from scuffle.runtime.bridge import BridgeError
+    from scuffle.runtime.game import RuntimeFailure
+    monkeypatch.setattr(cli.memory, 'tune', lambda: None)
+    monkeypatch.setattr(cli.events, 'setup', lambda: None)
+    monkeypatch.setattr(cli.system, 'attach_console', lambda: None)
+    for error in (LaunchError('no proton'), RuntimeFailure('close failed'), BridgeError('bridge failed'),
+                  BuildRefused('old build'), CredentialRejected('expired'), TicketRejected('bad ticket')):
+        monkeypatch.setattr(cli, 'main', lambda e=error: (_ for _ in ()).throw(e))
+        with pytest.raises(SystemExit) as raised:
+            cli.entrypoint()
+        assert str(raised.value) == str(error)
+    monkeypatch.setattr(cli, 'main', lambda: (_ for _ in ()).throw(RuntimeError('unexpected')))
+    with pytest.raises(RuntimeError, match='unexpected'):
+        cli.entrypoint()
