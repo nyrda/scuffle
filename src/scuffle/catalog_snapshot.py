@@ -6,14 +6,14 @@ still lists the clients. Generated, do not edit.
 
 SNAPSHOT = {
     'format': 1,
-    'checked_at': 1796023552,
-    'build': 'PUB-30 5272',
+    'checked_at': 1796090476,
+    'build': 'PUB-30 5279',
     'installs': {
         'wow': {'uid': 'wow', 'name': 'World of Warcraft', 'kind': 'live', 'product': 'WoW', 'deprecated': False, 'modes': []},
         'wow_anniversary': {'uid': 'wow_classic_anniversary', 'name': 'Burning Crusade Anniversary', 'kind': 'live', 'product': 'WoWC', 'deprecated': False, 'modes': []},
         'wow_beta': {'uid': 'wow_beta', 'name': 'Midnight Beta', 'kind': 'test', 'product': 'WoW', 'deprecated': True, 'modes': []},
         'wow_classic': {'uid': 'wow_classic', 'name': 'Mists of Pandaria Classic', 'kind': 'live', 'product': 'WoWC', 'deprecated': False, 'modes': []},
-        'wow_classic_beta': {'uid': 'wow_classic_beta', 'name': 'WoW: Forever - Beta', 'kind': 'test', 'product': 'WoWF', 'deprecated': True, 'modes': []},
+        'wow_classic_beta': {'uid': 'wow_classic_beta', 'name': 'PTR (WoW: Forever)', 'kind': 'test', 'product': 'WoWF', 'deprecated': False, 'modes': []},
         'wow_classic_era': {'uid': 'wow_classic_era', 'name': 'World of Warcraft Classic', 'kind': 'live', 'product': 'WoWC', 'deprecated': False, 'modes': [['wow_classic_era_base', 'Classic Era', ['-initialgamemode=cera']], ['wow_classic_era_hardcore', 'Hardcore', ['-initialgamemode=chc']], ['wow_classic_era_sod', 'Season of Discovery', ['-initialgamemode=csod']]]},
         'wow_classic_era_ptr': {'uid': 'wow_classic_era_ptr', 'name': 'Classic Era PTR', 'kind': 'test', 'product': 'WoWC', 'deprecated': False, 'modes': []},
         'wow_classic_ptr': {'uid': 'wow_classic_ptr', 'name': 'MoP Classic PTR', 'kind': 'test', 'product': 'WoWC', 'deprecated': False, 'modes': []},
