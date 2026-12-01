@@ -545,7 +545,8 @@ class CascStore:
         owned object they name elsewhere, with its span header and BLTE intact
         there, moves in the catalogue. Data files are only read. A segment
         shorter than its durable end is trusted again only when every object in
-        it now ends inside the file, so a real loss still fails below.
+        it now ends inside the file, so a real loss still fails below. Objects
+        that were never published and now end past it are forgotten first.
         """
         indexes = _index_files(self.data_dir)
         names = {bucket: path.name for bucket, path in indexes.items()}
@@ -585,6 +586,7 @@ class CascStore:
                 size = path.stat().st_size
                 if size >= durable:
                     continue
+                self._forget_discarded(segment, size)
                 end = self._db.execute("SELECT max(offset+?+size) FROM objects WHERE segment=?",
                                        (SPAN_HEADER_SIZE, segment)).fetchone()[0] or 0
                 if end <= size:
@@ -600,6 +602,23 @@ class CascStore:
             raise
         finally:
             self._db.execute("PRAGMA synchronous=NORMAL")
+
+    def _forget_discarded(self, segment: int, size: int) -> None:
+        """Forget the unpublished objects a game cut off the end of a segment it compacted.
+
+        An update appends objects and publishes them in new indexes only when it ends. A game that
+        compacts the segment meanwhile knows only the published ones and shortens the file over the
+        rest. No index ever named those, so no game needs them, and the update fetches them again.
+        A published object past the end is a real loss, so then nothing is forgotten.
+        """
+        frontier = self._db.execute("SELECT segment,tail_end FROM published").fetchone()
+        if frontier is None:
+            return
+        cut = self._db.execute("SELECT ekey,offset FROM objects WHERE segment=? AND offset+?+size>?",
+                               (segment, SPAN_HEADER_SIZE, size)).fetchall()
+        if any((segment, offset) < tuple(frontier) for _, offset in cut):
+            return
+        self._db.executemany("DELETE FROM objects WHERE ekey=?", [(ekey,) for ekey, _ in cut])
 
     def _span_intact(self, ekey: bytes, segment: int, offset: int, size: int) -> bool:
         path = self._path(segment)

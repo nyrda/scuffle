@@ -331,6 +331,12 @@ and committing to SQLite cost more.
   differ, it reads them and takes on every new place where the object's header
   and BLTE check out. A shortened segment counts as whole again only when all
   its objects end inside it. Anything else still fails as a loss.
+- An update publishes its objects only when it ends, so a game that compacts the
+  newest segment meanwhile knows only the published ones and shortens the file
+  over the rest. Retail did that to a Forever update on Windows and cut 190 MB
+  of its objects off. Objects that were never published and end past the
+  shorter file are therefore forgotten, and the update fetches them again. Only
+  when a published object is cut off too does the store keep refusing.
 
 ### Checking files
 
@@ -1141,10 +1147,11 @@ withdrawn consent pauses the client's automatic job the same way.
 
 A running client compacts the shared segments in `Data/data`. It moves objects,
 shortens segments and writes new indexes. A manual update writes the store
-while a game runs and relies on the store following those moves, but an
-automatic one must not take that chance without the user present. So an
-automatic job never writes while any game of the installation runs, not only
-its own client's.
+while a game runs and relies on the store following those moves. The objects it
+has not published yet are not among them, so the update fails at its next write
+and **Try again** fetches them again. An automatic one must not take that
+chance without the user present. So an automatic job never writes while any
+game of the installation runs, not only its own client's.
 
 The queue holds it through the same machinery as `pause_while_playing`.
 `set_playing` says whether a game of the folder runs or starts, and
