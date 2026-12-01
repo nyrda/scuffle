@@ -45,6 +45,12 @@ def test_inspect_names_the_clients_by_flavor_and_folder_and_skips_leftovers(tmp_
     assert imports.inspect(folder / '_retail_').path == folder
 
 
+def test_inspect_finds_the_forever_ptr_by_its_folder(tmp_path):
+    folder = battle_net(tmp_path / 'World of Warcraft', {'_classic_beta_': '', '_forever_': ''},
+                        listed=['wowf', 'wow_classic_beta'])
+    assert imports.inspect(folder).clients == {'wowf': '_forever_', 'wow_classic_beta': '_classic_beta_'}
+
+
 @pytest.mark.parametrize('case, reason', [
     ('empty', 'No World of Warcraft installation'),
     ('scuffle', 'Scuffle installation folder'),

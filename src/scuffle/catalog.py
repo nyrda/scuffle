@@ -104,7 +104,7 @@ KNOWN = {
                              blurb='The Burning Crusade on fresh anniversary realms.'),
     'wow_classic_era': Known('Classic Era', 'classic', modes=ERA_MODES,
                              blurb='The original game, with Hardcore and Season of Discovery realms.'),
-    'wow_classic_beta': Known('Forever Beta', 'forever', TEST, 'wowf', 'Beta of World of Warcraft: Forever.'),
+    'wow_classic_beta': Known('Forever PTR', 'forever', TEST, 'wowf', 'Test realm for the next Forever patch.'),
     'wowt': Known('Retail PTR', 'retail', TEST, 'wow', 'Test realm for the next retail patch.'),
     'wowxptr': Known('Retail PTR 2', 'retail', TEST, 'wow', 'A second retail test realm, used for larger changes.'),
     'wow_beta': Known('Retail Beta', 'retail', TEST, 'wow', 'Beta of the next retail expansion.'),

@@ -193,7 +193,9 @@ Known clients keep Scuffle's names. Battle.net's are no clearer for them, and
 several would go out of date: Classic Era is "World of Warcraft Classic", which
 does not tell it from the other Classic clients, the PTRs are named after the
 patch they test, such as "Midnight 12.1.7 PTR", and Forever is "WoW: Forever",
-whose prefix every client in Scuffle shares. A product Scuffle does not know
+whose prefix every client in Scuffle shares. The Forever PTR keeps the product
+code and the `_classic_beta_` folder of the beta it replaced, and Battle.net
+names it "PTR (WoW: Forever)". A product Scuffle does not know
 takes Battle.net's name without that prefix, its family from the Battle.net
 product it shows under, or from its version as `lineage()` reads it, and its
 family's glyph.
