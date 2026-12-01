@@ -828,10 +828,9 @@ The bridge does DPAPI protection, the device fingerprint, the registry write
 and the game start. Proton discovery scans native, Flatpak and Snap Steam
 (including extra libraries from `libraryfolders.vdf` and
 `STEAM_EXTRA_COMPAT_TOOLS_PATHS`), Heroic, Lutris, Bottles and
-`~/.local/share/umu/compatibilitytools`, preferring 64-bit `wine64` where
-present so Proton 9 works on pure 64-bit systems without `multilib`. When no
-Proton build is found at startup, the window queues an informational banner
-pointing at **Settings › Launch**.
+`~/.local/share/umu/compatibilitytools`. When no Proton build is found at
+startup, the window queues an informational banner pointing at
+**Settings › Launch**.
 
 On Linux every running game shares one pressure-vessel container, so the prefix
 has one `wineserver`. Each `wineserver` keeps the registry in memory and writes

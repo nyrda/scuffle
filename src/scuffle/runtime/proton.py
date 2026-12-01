@@ -7,10 +7,6 @@ from pathlib import Path
 import re
 import shutil
 
-# Prefer 64-bit wine64 where present (Proton 9 / GE-Proton 9 ship a 32-bit files/bin/wine,
-# which fails on pure 64-bit hosts without multilib), falling back to wine for WoW64 builds.
-WINE_CANDIDATES = ('files/bin/wine64', 'dist/bin/wine64', 'files/bin/wine', 'dist/bin/wine')
-
 
 @dataclass(frozen=True)
 class Proton:
@@ -27,7 +23,7 @@ class Proton:
 
     @property
     def wine(self) -> Path:
-        for relative in WINE_CANDIDATES:
+        for relative in ('files/bin/wine', 'dist/bin/wine'):
             if (self.path / relative).is_file():
                 return self.path / relative
         raise FileNotFoundError(f'{self.path} contains no Wine binary')
@@ -80,7 +76,7 @@ def compatibility_dirs() -> list[Path]:
 
 
 def is_proton(path: Path) -> bool:
-    return (path / 'proton').is_file() and any((path / r).is_file() for r in WINE_CANDIDATES)
+    return (path / 'proton').is_file() and any((path / r).is_file() for r in ('files/bin/wine', 'dist/bin/wine'))
 
 
 def find_protons() -> list[Proton]:

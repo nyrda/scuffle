@@ -2800,10 +2800,10 @@ def test_launch_settings_warns_when_no_proton_is_found_or_chosen_is_missing(qt, 
     section.load(Settings(proton=str(tmp_path / 'gone')))
     assert not section.proton_note.isHidden() and 'not found' in section.proton_note.text()
 
-    build = tmp_path / 'GE-Proton9-25'
+    build = tmp_path / 'GE-Proton10-3'
     (build / 'files/bin').mkdir(parents=True)
     (build / 'proton').write_text('#!/bin/sh\n')
-    (build / 'files/bin/wine64').write_text('#!/bin/sh\n')
+    (build / 'files/bin/wine').write_text('#!/bin/sh\n')
     found = [Proton(name=build.name, path=build)]
     monkeypatch.setattr(launch_options, 'find_protons', lambda: found)
     monkeypatch.setattr(launch, 'find_protons', lambda: found)
