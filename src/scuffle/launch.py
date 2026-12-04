@@ -326,7 +326,8 @@ class Launcher:
             raise LaunchError(f'{entry.label} is not installed')
         if self.library.moving():
             raise LaunchError('The installation folder is being moved. Play once the move is done.')
-        if self.library.pending(code):
+        if not self.library.playable(code):
+            # An update that only prepared or downloaded has not touched the installed build yet.
             raise LaunchError(f'{entry.label} has an unfinished update')
         if self.library.running(code):
             raise LaunchError(f'{entry.label} is already running')

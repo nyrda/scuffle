@@ -1176,6 +1176,32 @@ with an explicit qualification when paused jobs need to resume.
 
 ## Automatic updates
 
+### What counts as an update
+
+A client is behind only when Blizzard publishes another build config or product
+config for it. Blizzard republishes the CDN configuration of the same build
+several times a day as archives are added, and the shared keyring changes with
+Retail. Neither changes a game file, so `update_available` does not count them.
+`refresh_published` records them instead, and a new CDN hosts row as well: it
+writes the new configurations to `Data/config`, then `.build.info`, then the
+client's state, in the order an update activates. A crash in between leaves
+`.build.info` ahead of the state, and the next refresh rewrites it from the
+installed states, whatever Blizzard publishes by then. It runs after the update
+check has posted its answer, for the folder that check read, through
+`DownloadManager.refresh_published`, which takes the folder only between jobs
+and keeps the worker from starting one meanwhile. A busy queue, a pending
+update or a network failure leaves it to the next check. Play never waits for
+it.
+
+A plan is keyed by the product, build config, region and locale only, so an
+update that does run for the same build keeps its plan instead of planning a
+million objects again. A complete plan from an earlier version, signed with the
+whole snapshot, is recognized by the same fields. A plan is signed only once
+every object it needs is in it, and cleanup refuses while an installed client's
+plan is unsigned or names another build, as a check can leave behind.
+
+### Rules for automatic updates
+
 The update check runs on start, every 30 minutes and from **Check now** in the
 tray. Its answer goes to `DownloadManager.enqueue_automatic` for every installed
 client that is behind. The queue itself decides, under its lock, so no caller
@@ -1238,9 +1264,35 @@ Three checks keep it off the store:
 A game can still start between two checks, so at most the object in flight is
 stored after it. Nothing is activated and no index is published while a game
 runs. The job resumes when the window's scan finds no game, which it reports on
-every scan, so a hold the job set itself is released too. A game the user starts
-for the client being updated is refused as during any update, since its page,
-its shortcut and the tray offer no Play while it has a job.
+every scan, so a hold the job set itself is released too.
+
+### Playing ahead of an automatic update
+
+An automatic update was not the user's request, so it never stands between the
+user and the game. Until it publishes, an update only adds objects to the store,
+and the installed build stays whole. `Library.playable` says so from
+`pending.json`: no update, or one that is still preparing or downloading. The
+`activating` phase is written before the indexes are published, and a retry of
+an activation that a crash interrupted carries `replacing` in every phase, since
+some files may already be the new build's. While
+the client's automatic update is queued, running or held and the client is
+playable, its page, its shortcut and the tray offer Play. Play holds the update
+from its first phase through `set_playing`, skips the check for a newer build
+and starts the installed one. The update carries on after the last game. A game
+that compacts the newest segment meanwhile can cut off objects the update has
+not published, which the store forgets and the update fetches again. Blizzard
+may refuse an old build at login during a real patch, and then the update is the
+way back in.
+
+Planning checks for a pause every 16384 entries and at the end of each list, so
+a hold stops it within moments. The plan loses its signature before it is filled, so an interrupted
+plan describes no build and the file check plans the installed one for itself.
+
+Any other job of the client, and an update that has begun to replace the
+installed build, still offer no Play. The launcher refuses an unplayable client
+too. When Play's own check finds a newer build while the update check has just
+queued an automatic update for it, the start goes ahead of that update instead
+of turning it into the user's own.
 
 ### Starting at sign-in
 

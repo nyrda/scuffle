@@ -59,7 +59,7 @@ class Bus(QObject):
     self_update_progress = Signal(int, int)
     self_update_installed = Signal(str)  # why it failed, or nothing
     task_finished = Signal(str, str)     # client or '' for sign-in, error text or ''
-    update_needed = Signal(str)
+    update_needed = Signal(str, object)     # the client and the mode its start asked for
     storage_ready = Signal(dict)
     catalog_checked = Signal(str, object)   # region, what discovery found or None
     game_closed = Signal(str, str, bool)    # client, what closing did or an error, forced
@@ -604,6 +604,17 @@ class MainWindow(QMainWindow):
         """Running and past its start, so it can be closed."""
         return self.phases.get(code) == 'Running' or (code not in self.phases and code in self.running_now())
 
+    def plays_past_update(self, code: str) -> bool:
+        """Whether Play starts the installed build ahead of the client's automatic update.
+
+        The update was not the user's request, and until it publishes it has not touched the
+        installed build. Starting the game holds it, as any game does, and it carries on
+        after the last game closes.
+        """
+        job = self.downloads.job(code) if self.downloads else None
+        return bool(job and job.automatic and job.kind == 'update' and job.status in {QUEUED, RUNNING, PAUSED}
+                    and self.library and self.library.playable(code))
+
     def status(self, code: str) -> tuple[str, str]:
         """The short status of a client and its tone for the chip."""
         job = self.downloads.job(code) if self.downloads else None
@@ -612,6 +623,8 @@ class MainWindow(QMainWindow):
             return ('Closing' if code in self.closing else 'Running'), 'active'
         if code in self.launch_failed and code not in self.phases and code in self.messages:
             return 'Did not start', 'danger'
+        if code in self.phases and job and job.automatic:
+            return self.phases[code], 'active'      # a start ahead of its update, which it holds
         if job and job.status == RUNNING:
             verb = {'install': 'Installing', 'update': 'Updating', 'verify': 'Verifying',
                     'repair': 'Repairing', 'uninstall': 'Uninstalling'}[job.kind]
@@ -748,6 +761,7 @@ class MainWindow(QMainWindow):
         job = self.downloads.job(code) if self.downloads else None
         status, tone_name = self.status(code)
         downloading = bool(job and job.status in {QUEUED, RUNNING, PAUSED})
+        playable = self.plays_past_update(code)
         launching = code in self.phases
         failed = bool(job and job.status == FAILED)
         removing = bool(job and job.kind == 'uninstall' and job.status == RUNNING)
@@ -764,10 +778,10 @@ class MainWindow(QMainWindow):
             primary = 'Repair'
         elif failed:
             primary = 'Try again'
-        elif downloading and job.status == QUEUED:
+        elif downloading and job.status == QUEUED and not playable:
             # Waiting is not something to pause. Cancel takes it out of the queue.
             primary = 'Queued'
-        elif downloading:
+        elif downloading and not playable:
             primary = 'Resume' if job.status == PAUSED else 'Pause'
         elif launching:
             # The button names the same phase as the chip and the list.
@@ -775,15 +789,17 @@ class MainWindow(QMainWindow):
             primary = 'Running' if phase == 'Running' else phase.split(' for ')[0].split(' · ')[0] + '…'
         elif not state:
             primary = 'Install'
-        elif self.updates.get(code):
+        elif self.updates.get(code) and not playable:
             primary = 'Update'
         else:
             # Play signs in first when there is no session, so the button says so.
             primary = 'Play' if signed else 'Sign in and play'
         progress, progress_text = None, ['']
-        preparing = bool(downloading and job.status == RUNNING and not job.total_bytes)
-        waiting = bool(job and job.status == PAUSED and job.held and job.automatic)
-        if downloading:
+        # A start ahead of an automatic update shows the start. The update's progress returns after it.
+        showing = downloading and not launching
+        preparing = bool(showing and job.status == RUNNING and not job.total_bytes)
+        waiting = bool(showing and job.status == PAUSED and job.held and job.automatic)
+        if showing:
             # The same details as the download bar, without the percentage the chip already shows.
             progress_text = [text.split(' · ', 1)[1] if text.startswith(f'{job.fraction:.0%} · ') else text
                              for text in progress_variants(job)]
@@ -824,8 +840,8 @@ class MainWindow(QMainWindow):
             installed=bool(state),
             busy=(launching and self.phases[code] != 'Running') or preparing, progress=progress,
             # An automatic update that waits for a game says so, as a queued one says what it waits for.
-            busy_launch=launching, queued=bool(job and (job.status == QUEUED or waiting and not job.total_bytes)),
-            progress_text=progress_text, cancellable=downloading and not removing, paused=bool(job and job.status == PAUSED),
+            busy_launch=launching, queued=bool(showing and (job.status == QUEUED or waiting and not job.total_bytes)),
+            progress_text=progress_text, cancellable=downloading and not removing, paused=bool(showing and job.status == PAUSED),
             modes=[(m.id, m.label) for m in client.modes], mode=self.settings.modes.get(code),
             facts=self.facts(code), hint=hint, hideable=code not in self.kept_split()[1],
             # The notification's second choice, for a desktop whose notifications have no buttons.
@@ -866,6 +882,9 @@ class MainWindow(QMainWindow):
             return ('Closes the game as its window\'s close button does. Hold Shift to force quit, '
                     'which ends it at once, as when it hangs.')
         job = self.downloads.job(code) if self.downloads else None
+        if self.plays_past_update(code) and code not in self.phases:
+            return ('Starts the installed version now. The update waits until every game in this folder '
+                    'has closed.')
         if job and job.status == PAUSED and job.held and job.automatic:
             return ('It starts by itself once every game in this folder has closed. Resume runs it now, '
                     'while a game runs.')
@@ -1164,6 +1183,8 @@ class MainWindow(QMainWindow):
         if job and job.status == FAILED:
             self.clear_notice(code)
             self.downloads.enqueue(code, 'repair' if job.kind == 'verify' else job.kind)
+        elif self.plays_past_update(code):
+            self.play(code)
         elif job and job.status in {QUEUED, RUNNING}:
             self.downloads.pause(code)
         elif job and job.status == PAUSED:
@@ -1176,7 +1197,9 @@ class MainWindow(QMainWindow):
 
     def start(self, code: str) -> None:
         """What the main button of an installed, idle client does: update it first, or play."""
-        if self.updates.get(code):
+        if self.plays_past_update(code):
+            self.play(code)
+        elif self.updates.get(code):
             self.downloads.enqueue(code, 'update')
         else:
             self.play(code)
@@ -1480,15 +1503,19 @@ class MainWindow(QMainWindow):
         self.clear_notice()
         self.launch_failed.discard(code)
         self.forced.discard(code)       # a Force quit of an earlier game says nothing about this one
-        self.phases[code] = 'Checking for updates'
+        # Play ahead of an automatic update starts the installed build without asking for a newer one.
+        past = self.plays_past_update(code)
+        self.phases[code] = 'Starting' if past else 'Checking for updates'
+        self.sync_game_downloads()      # holds automatic updates before the game reads anything
         self.refresh()
 
         def work():
             try:
-                cdn = CDNClient(cache_dir(), self.library.state(code)['region'], code)
-                if update_available(self.library, code, cdn):
-                    post(self.bus.update_needed, code)
-                    return
+                if not past:
+                    cdn = CDNClient(cache_dir(), self.library.state(code)['region'], code)
+                    if update_available(self.library, code, cdn):
+                        post(self.bus.update_needed, code, mode)
+                        return
                 process = self.launcher().play(code, self.request_sign_in, mode=mode,
                                                status=lambda text: post(self.bus.launch_phase, code, text))
                 started = process.started      # the game's start, before it logged on
@@ -1630,8 +1657,14 @@ class MainWindow(QMainWindow):
         self.from_shortcut.discard(code)
         self.refresh()
 
-    def on_update_needed(self, code: str):
+    def on_update_needed(self, code: str, mode: str | None = None):
         self.phases.pop(code, None)
+        if self.plays_past_update(code):
+            # The update check queued an automatic update while this start checked. Play goes
+            # ahead of it as it would have, and the update stays automatic.
+            self.play(code, mode)
+            return
+        self.sync_game_downloads()
         self.updates[code] = True
         job = self.downloads.enqueue(code, 'update')
         where = 'It starts after the current download.' if job.status == QUEUED and self.downloads.busy() \
@@ -1710,10 +1743,13 @@ class MainWindow(QMainWindow):
             self.notify(f'{label} is not installed. Install it to start it from a shortcut.', 'info', client=code)
         elif job and job.status == FAILED:
             self.present(code)              # its page shows the failure and the way to retry
+        elif self.plays_past_update(code):
+            self.from_shortcut.add(code)
+            self.play(code, mode)
         elif job and job.status != DONE:
             work = {'install': 'download', 'update': 'update', 'verify': 'file check', 'repair': 'repair'}
             self.notify(f'{label} can start once its {work.get(job.kind, "current job")} is done.', 'info', client=code)
-        elif self.library.pending(code) is not None:
+        elif not self.library.playable(code):
             self.notify(f'{label} has an unfinished update. Resume it before playing.', 'info', client=code)
         elif self.updates.get(code):
             self.from_shortcut.add(code)
@@ -1927,7 +1963,7 @@ class MainWindow(QMainWindow):
         self._checking = True
 
         def work():
-            found = {}
+            found, current = {}, []
             for code in library.installed():
                 try:
                     cdn = CDNClient(cache_dir(), library.state(code)['region'], code)
@@ -1935,11 +1971,30 @@ class MainWindow(QMainWindow):
                         found[code] = cdn.version['VersionsName']
                     else:
                         found[code] = False
+                        current.append((code, cdn))
                 except Exception:
                     continue
             post(self.bus.updates_checked, found)
+            # After the answer, so its network requests never hold it back.
+            for code, cdn in current:
+                self.refresh_published(library, code, cdn)
 
         threading.Thread(target=work, name='scuffle-updates', daemon=True).start()
+
+    def refresh_published(self, library: Library, code: str, cdn: CDNClient) -> None:
+        """Record a new CDN configuration of the installed build, which is no update. On a worker thread.
+
+        It never stands in the way: a failure or a busy queue leaves it to the next check. A check
+        of a folder the window has left since records nothing.
+        """
+        downloads = self.downloads
+        if not downloads or downloads.library is not library or self.library is not library:
+            return
+        try:
+            if downloads.refresh_published(code, cdn):
+                events.log.info('%s: recorded the CDN configuration now published for its build', code)
+        except Exception as error:     # a network or folder problem, which the next check meets again
+            events.log.info('%s: the CDN configuration was not recorded: %s', code, type(error).__name__)
 
     def on_updates(self, found: dict):
         self._checking = False
@@ -2205,12 +2260,13 @@ class MainWindow(QMainWindow):
     def start_label(self, code: str) -> str:
         """What the main button starts for an installed client that is idle, or '' when it starts nothing."""
         job = self.downloads.job(code) if self.downloads else None
-        if not self.library or not self.library.state(code) or (job and job.status != DONE) \
+        past = self.plays_past_update(code)
+        if not self.library or not self.library.state(code) or (job and job.status != DONE and not past) \
                 or code in self.phases or self.game_running(code):
             return ''
         if self.stack.currentWidget() is self.sign_in_page:
             return ''           # the window locks every other client during a sign-in too
-        return 'Update' if self.updates.get(code) else 'Play' if self.signed_in() else 'Sign in and play'
+        return 'Update' if self.updates.get(code) and not past else 'Play' if self.signed_in() else 'Sign in and play'
 
     def tray_clients(self) -> list[tuple[str, str, bool]]:
         installed = set(self.library.installed()) if self.library else set()

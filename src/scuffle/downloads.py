@@ -15,7 +15,7 @@ import time
 from typing import Callable
 
 from . import catalog, events, imports, memory, move
-from .library import Cancelled, Library, LibraryError, Updater, atomic_json, default_preferences
+from .library import Cancelled, Library, LibraryError, Updater, atomic_json, default_preferences, refresh_published
 from .ngdp.cdn import CDNClient, Throttle
 from .settings import Settings, cache_dir, data_dir
 from .rates import RateSmoother
@@ -100,6 +100,7 @@ class DownloadManager:
         # Resumes asked for while the job was stopping, and whether each was the user's own.
         self._resume_requested: dict[str, bool] = {}
         self._stopping = False
+        self._refreshing = 0                  # refreshes of a client's published configuration under way
         library.has_download_job = self._has_download_job
         self._restore()
         # Unstarted uninstall requests are deliberately not restored. A committed
@@ -437,6 +438,26 @@ class DownloadManager:
         with self._lock:
             return self._current is not None or bool(self.moving and self.moving.active)
 
+    def refresh_published(self, code: str, client: CDNClient) -> bool:
+        """Record a new CDN configuration or keyring of an installed build, as library.refresh_published.
+
+        It takes the folder between jobs, and no job starts meanwhile. While a job or a move
+        runs it does nothing, and the next check tries again.
+        """
+        with self._lock:
+            if self._stopping or self._current is not None or (self.moving and self.moving.active):
+                return False
+            self._refreshing += 1
+        try:
+            if self.library.uninstalling():
+                return False        # its journal is the worker's to finish
+            with self.library.locked():
+                return refresh_published(self.library, code, client)
+        finally:
+            with self._lock:
+                self._refreshing -= 1
+                self._lock.notify_all()
+
     # Moving the installation folder
 
     def start_move(self, destination: str) -> MoveTask:
@@ -488,6 +509,9 @@ class DownloadManager:
     def _next(self) -> Job | None:
         with self._lock:
             while not self._stopping:
+                if self._refreshing:
+                    self._lock.wait()
+                    continue
                 if self.moving and self.moving.status == QUEUED:
                     self.moving.status = RUNNING
                     return self.moving

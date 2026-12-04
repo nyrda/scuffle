@@ -1776,7 +1776,8 @@ def test_a_shortcut_opens_the_window_on_a_client_that_needs_something_first(qt, 
         unseen.settings.unlisted('wow')
         unseen.populate()
     if need == 'unfinished':
-        atomic_json(unseen.library.client_dir('wow') / 'pending.json', {'phase': 'downloading'})
+        # Begun replacing the installed build. One that only downloaded leaves it playable.
+        atomic_json(unseen.library.client_dir('wow') / 'pending.json', {'phase': 'activating'})
     if need == 'downloading':
         unseen.downloads.jobs.append(Job('wow', 'update', status=QUEUED))
     unseen.start_shortcut({'play': code, 'mode': None, 'wait': True})
@@ -2383,6 +2384,95 @@ def test_an_automatic_update_waits_while_a_game_starts_or_runs_and_says_so(qt, w
     assert automatic(window, 'wowf') == ('update', PAUSED, True)
     window.on_running_scanned(window.library, set())
     assert automatic(window, 'wowf') == ('update', QUEUED, True)
+
+
+def test_play_starts_the_installed_build_ahead_of_an_automatic_update_which_carries_on_after(qt, window, tmp_path,
+                                                                                             monkeypatch):
+    from types import SimpleNamespace
+    from scuffle.downloads import DownloadManager, PAUSED, QUEUED
+    from scuffle.ui import app as ui
+    monkeypatch.setattr(DownloadManager, '_run', lambda self: None)
+    window.settings.root = str(tmp_path / 'games')
+    window.settings.auto_update = True
+    window.open_library()
+    installed(window, monkeypatch, ['wowf'])
+    window.populate()
+    window.on_updates({'wowf': '1.60.2.71200'})
+    assert automatic(window, 'wowf') == ('update', QUEUED, True)
+    window.client_list.select('wowf')
+    window.refresh()
+    page, play = window.client_page, ('Play', 'Sign in and play')
+    assert page.primary.text() in play and page.primary.isEnabled()
+    assert window.tray.client_actions['wowf'].text().startswith(play) and window.tray.client_actions['wowf'].isEnabled()
+    checks, started, release = [], [], threading.Event()
+
+    class Game:
+        returncode, started = 0, time.time()
+
+        def wait(self):
+            assert release.wait(30)
+    monkeypatch.setattr(ui, 'CDNClient', lambda *args: None)
+    monkeypatch.setattr(ui, 'update_available', lambda *args: checks.append(True) or True)
+    monkeypatch.setattr(window, 'launcher', lambda: SimpleNamespace(
+        play=lambda code, sign_in, mode=None, status=None: (started.append(code), Game())[1]))
+    page.primary.click()
+    # Held before the game reads anything, and the start shows on the page instead of the update.
+    assert automatic(window, 'wowf') == ('update', PAUSED, True)
+    assert window.status('wowf') == ('Starting', 'active')
+    wait_until(qt, lambda: window.phases.get('wowf') == 'Running')
+    assert started == ['wowf'] and not checks       # the installed build, without asking for the new one
+    release.set()
+    wait_until(qt, lambda: 'wowf' not in window.phases)
+    assert automatic(window, 'wowf') == ('update', QUEUED, True)
+
+
+def test_a_start_whose_check_meets_a_just_queued_automatic_update_goes_ahead_of_it(qt, window, tmp_path,
+                                                                                 monkeypatch):
+    from scuffle.downloads import DownloadManager, PAUSED
+    monkeypatch.setattr(DownloadManager, '_run', lambda self: None)
+    window.settings.root = str(tmp_path / 'games')
+    window.settings.auto_update = True
+    window.open_library()
+    installed(window, monkeypatch, ['wow', 'wowf'])
+    window.populate()
+    window.phases['wow'] = 'Running'            # another game holds automatic updates
+    window.sync_game_downloads()
+    window.phases['wowf'] = 'Checking for updates'
+    window.on_updates({'wowf': '1.60.2.71200'})        # the regular check, while Play's own one runs
+    assert automatic(window, 'wowf') == ('update', PAUSED, True)
+    started = []
+    monkeypatch.setattr(window, 'play', lambda code, mode=None: started.append((code, mode)))
+    window.on_update_needed('wowf', 'hardcore')
+    assert started == [('wowf', 'hardcore')]
+    assert automatic(window, 'wowf') == ('update', PAUSED, True)
+
+
+def test_the_update_check_answers_before_recording_configurations_and_only_for_its_folder(qt, window, tmp_path,
+                                                                                         monkeypatch):
+    from scuffle.library import Library
+    from scuffle.ui import app as ui
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    checked = window.library
+    monkeypatch.setattr(checked, 'installed', lambda: ['wowf'])
+    monkeypatch.setattr(checked, 'state', lambda code: {'region': 'eu'} if code == 'wowf' else None)
+    monkeypatch.setattr(ui, 'CDNClient', lambda *args: object())
+    monkeypatch.setattr(ui, 'update_available', lambda *args: False)
+    release, refreshed = threading.Event(), []
+
+    def refresh(code, cdn):
+        assert release.wait(30)
+        refreshed.append(code)
+        return False
+    monkeypatch.setattr(window.downloads, 'refresh_published', refresh)
+    ui.MainWindow.check_updates(window)
+    wait_until(qt, lambda: not window._checking)        # answered while the refresh still waits
+    assert window.updates['wowf'] is False and not refreshed
+    release.set()
+    wait_until(qt, lambda: refreshed == ['wowf'])
+    # A check of a folder the window has left records nothing in the one it shows now.
+    window.refresh_published(Library(tmp_path / 'other'), 'wowf', object())
+    assert refreshed == ['wowf']
 
 
 def test_an_automatic_update_says_its_version_when_done_and_its_failure_once(qt, window, tmp_path, monkeypatch):

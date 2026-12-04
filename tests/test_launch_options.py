@@ -202,6 +202,9 @@ class Library:
     def pending(self, code):
         return None
 
+    def playable(self, code):
+        return True
+
     def running(self, code):
         return False
 

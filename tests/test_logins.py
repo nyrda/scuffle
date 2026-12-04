@@ -338,6 +338,9 @@ def test_switching_during_a_launch_waits_for_it_and_never_changes_its_account(va
         def pending(self, code):
             return None
 
+        def playable(self, code):
+            return True
+
         def running(self, code):
             return False
 
@@ -377,6 +380,9 @@ def test_a_refused_build_explains_itself_and_keeps_the_session_without_a_browser
 
         def pending(self, code):
             return False
+
+        def playable(self, code):
+            return True
 
         def running(self, code):
             return False
