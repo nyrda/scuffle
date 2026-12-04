@@ -511,6 +511,11 @@ def automatic_states(window, shot, output: Path, application) -> None:
         waiting.total_bytes, waiting.done_bytes = 2_400_000_000, 900_000_000
         shot('05d-waiting-for-games-midway')
         window.phases.clear()
+        # The update downloads, and Play still starts the installed build ahead of it.
+        window.downloads.jobs[:] = [Job('wow', 'update', status=RUNNING, automatic=True, version='12.0.7.1',
+                                        stage='downloading', total_bytes=2_400_000_000, done_bytes=900_000_000,
+                                        speed=24_000_000)]
+        shot('05e-automatic-update-with-play')
         window.downloads.jobs.clear()
     window.settings.auto_update = False
 

@@ -146,6 +146,22 @@ def build_info_row(state: dict) -> list[str]:
             state.get('keyring') or version.get('KeyRing', ''), state['product']]
 
 
+def plan_signature(snapshot: dict) -> str:
+    """What a plan's content depends on. A new CDN configuration of the same build keeps the plan."""
+    return json.dumps({name: snapshot.get(name) for name in ('product', 'build_config', 'region', 'locale')},
+                      sort_keys=True)
+
+
+def describes(signature: str | None, state: dict) -> bool:
+    """Whether a plan's signature, of this or an earlier version, names the build in state."""
+    try:
+        planned = json.loads(signature) if signature else None
+    except ValueError:
+        return False
+    return isinstance(planned, dict) and all(planned.get(name) == state.get(name)
+                                             for name in ('build_config', 'region', 'locale'))
+
+
 def build_info(states: list[dict]) -> bytes:
     rows = [build_info_row(state) for state in sorted(states, key=lambda s: s['product'])]
     return ('\n'.join('|'.join(row) for row in [BUILD_INFO_COLUMNS, *rows]) + '\n').encode()
@@ -407,6 +423,24 @@ class Library:
         except FileNotFoundError:
             return None
 
+    def playable(self, code: str) -> bool:
+        """Installed, and no update has begun to replace the installed build.
+
+        An update only adds objects to the store until it publishes, so the installed
+        build stays whole while it prepares and downloads.
+        """
+        if self.state(code) is None:
+            return False
+        try:
+            pending = self.pending(code)
+        except ValueError:
+            return False        # unreadable, so it may be activating
+        return pending is None or (isinstance(pending, dict) and pending.get('phase') in ('preparing', 'downloading')
+                                   and not pending.get('replacing'))
+
+    def config_path(self, key: str) -> Path:
+        return self.root / 'Data/config' / key[:2] / key[2:4] / key
+
     def download_progress(self, code: str) -> tuple[int, int]:
         """Stored bytes in a completed pending plan, or an unknown size."""
         try:
@@ -472,6 +506,21 @@ class Library:
                 return True
         return False
 
+    def settle_build_info(self) -> bool:
+        """Rewrite .build.info from the installed states when a refresh stopped between the two.
+        Call inside locked(). An update under way writes it itself. Returns whether it was rewritten."""
+        if self.clients_dir.is_dir() and any(self.clients_dir.glob('*/pending.json')):
+            return False
+        path = self.root / '.build.info'
+        expected = build_info([self.state(code) for code in self.installed()])
+        try:
+            if path.read_bytes() == expected:
+                return False
+        except FileNotFoundError:
+            pass
+        atomic_bytes(path, expected)
+        return True
+
     def write_build_info(self, replacing: dict | None = None) -> None:
         states = [self.state(code) for code in self.installed()]
         if replacing:
@@ -493,6 +542,21 @@ class Library:
 
     # Cleanup
 
+    def _plan_describes(self, code: str) -> bool:
+        """Whether the client's plan is complete for its installed build. Cleanup keeps only what plans list.
+
+        A check can leave an empty plan behind, and a paused planning one without a signature.
+        """
+        path = self.client_dir(code) / 'plan.sqlite'
+        if not path.is_file():
+            return False
+        try:
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+                row = db.execute("SELECT value FROM metadata WHERE name='signature'").fetchone()
+        except sqlite3.Error:
+            return False
+        return describes(row[0] if row else None, self.state(code) or {})
+
     def cleanup(self, *, threshold: float = 0.25, progress=None, cancelled=None) -> dict:
         """Remove content no client needs. Call inside locked().
 
@@ -510,7 +574,7 @@ class Library:
         for code in self.installed():
             if self.running(code):
                 raise LibraryError(f'Close {catalog.get(code).label} before cleaning up')
-            if not (self.client_dir(code) / 'plan.sqlite').is_file():
+            if not self._plan_describes(code):
                 name = catalog.get(code).label if catalog.is_product(code) else code
                 raise LibraryError(f'{name} is missing its install plan. Verify or repair it before cleaning up')
         live = self.state_dir / 'live.sqlite'
@@ -635,6 +699,7 @@ class Updater:
         self.plan = Plan(self.client_dir / 'plan.sqlite', self.store.inventory_path)
         self._last_progress = 0.0
         self.snapshot: dict = {}
+        self.replacing = False
 
     def close(self):
         self.plan.close()
@@ -693,6 +758,14 @@ class Updater:
         decode_blte(self._encoded(ek, encoded_size), path, ek, ck, size)
         return path
 
+    def _checked(self, entries):
+        """Planning a build takes minutes, so a pause or a game that starts stops it on the way."""
+        for count, entry in enumerate(entries):
+            if count % 16384 == 0:
+                self.check_cancelled()
+            yield entry
+        self.check_cancelled()
+
     def _fill_plan(self, plan: Plan, build: dict, signature: str, region: str, locale: str, *,
                    stage: str | None) -> None:
         """Record the objects and files a build needs. A plan made for the same signature is kept."""
@@ -707,14 +780,17 @@ class Updater:
         selected = {'Windows', 'x86_64', region.upper(), locale, 'speech', 'text'}
         old = plan.db.execute("SELECT value FROM metadata WHERE name='signature'").fetchone()
         with EncodingTable(encoding) as table:
-            if not old or old[0] != signature:
+            # A complete plan of an earlier version has a longer signature for the same build.
+            if not (old and describes(old[0], json.loads(signature))):
                 if stage:
                     self.emit(stage, force=True)
+                # Without its signature, a plan that a pause or a crash interrupts describes no build.
+                plan.db.execute("DELETE FROM metadata WHERE name='signature'")
                 plan.db.execute('DELETE FROM objects')
                 plan.db.execute('DELETE FROM files')
                 plan.db.commit()
-                plan.add(read_download(download, selected))
-                for entry in read_install(install, selected):
+                plan.add(self._checked(read_download(download, selected)))
+                for entry in self._checked(read_install(install, selected)):
                     relative = managed_path(entry.path)
                     size, choices = table.lookup(entry.ckey)
                     if size != entry.decoded_size or not choices:
@@ -726,8 +802,6 @@ class Updater:
                     plan.db.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?)',
                         (relative, entry.ckey, encoding_info.ekey, size))
                     plan.add([DownloadEntry(encoding_info.ekey, encoding_info.encoded_size, -20)])
-                plan.db.execute("INSERT OR REPLACE INTO metadata VALUES('signature',?)", (signature,))
-                plan.db.commit()
             # Well-known metadata is required even when absent from the download set.
             entries = []
             for name, values in build.items():
@@ -738,6 +812,10 @@ class Updater:
             _, root_choices = table.lookup(bytes.fromhex(build['root'][0]))
             entries.append(DownloadEntry(root_choices[0].ekey, root_choices[0].encoded_size, -10))
             plan.add(entries)
+            # Signed only once every object it needs is in it.
+            if not old or old[0] != signature:
+                plan.db.execute("INSERT OR REPLACE INTO metadata VALUES('signature',?)", (signature,))
+                plan.db.commit()
 
     def prepare(self):
         self._seed()
@@ -782,21 +860,20 @@ class Updater:
         self.snapshot.update(folder=folder)
         self.check_cancelled()          # before the first write into the installation
         for key, path in [(version['BuildConfig'], build_path), (version['CDNConfig'], cdn_path)]:
-            atomic_bytes(self.root / 'Data/config' / key[:2] / key[2:4] / key, path.read_bytes())
+            atomic_bytes(self.library.config_path(key), path.read_bytes())
         key = self.client.runtime_keyring()
         self.snapshot['keyring'] = key or ''
         if key:
             path = self.client.get_config(key)
-            atomic_bytes(self.root / 'Data/config' / key[:2] / key[2:4] / key, path.read_bytes())
+            atomic_bytes(self.library.config_path(key), path.read_bytes())
 
-        self._fill_plan(self.plan, build, json.dumps(self.snapshot, sort_keys=True),
-                        self.region, self.locale, stage='planning')
+        self._fill_plan(self.plan, build, plan_signature(self.snapshot), self.region, self.locale, stage='planning')
         self.store.checkpoint()
         total, size, missing, missing_size = self.plan.totals()
         free = shutil.disk_usage(self.root).free
         if free < missing_size + (1 << 30):
             raise LibraryError(f'Not enough free space: about {missing_size / 1e9 + 1:.0f} GB are needed')
-        atomic_json(self.client_dir / 'pending.json', self.snapshot | {'phase': 'downloading'})
+        atomic_json(self.client_dir / 'pending.json', self.snapshot | {'phase': 'downloading'} | self._replacing())
         self.emit('planned', force=True, objects=total, encoded_bytes=size,
                   missing_objects=missing, missing_bytes=missing_size)
         return self.snapshot | {'objects': total, 'encoded_bytes': size,
@@ -882,8 +959,9 @@ class Updater:
         if not self.may_publish():
             self.store.checkpoint()
             raise Cancelled('Paused')
-        self.store.publish()
+        # Durable before the indexes change, so a start that reads it from now on is refused.
         atomic_json(self.client_dir / 'pending.json', self.snapshot | {'phase': 'activating'})
+        self.store.publish()
         game = self.root / self.snapshot['folder']
         game.mkdir(exist_ok=True)
         for relative, ck, ek, size in files:
@@ -912,9 +990,19 @@ class Updater:
         self.emit('complete', force=True, version=state['version'], objects=total, encoded_bytes=size)
         return state
 
+    def _replacing(self) -> dict:
+        """Marks a retry of an activation that may have replaced some files, which is not playable."""
+        return {'replacing': True} if self.replacing else {}
+
     def run(self):
+        try:
+            previous = self.library.pending(self.code)
+        except ValueError:
+            previous = {'replacing': True}      # unreadable, so it may have been activating
+        self.replacing = isinstance(previous, dict) and (previous.get('phase') == 'activating'
+                                                          or previous.get('replacing') is True)
         atomic_json(self.client_dir / 'pending.json', {'phase': 'preparing', 'product': self.code,
-            'region': self.region, 'locale': self.locale})
+            'region': self.region, 'locale': self.locale} | self._replacing())
         self.prepare()
         seeded, downloaded = self.transfer()
         return self.activate() | {'seeded_objects': seeded, 'downloaded_objects': downloaded}
@@ -933,11 +1021,7 @@ class Updater:
     @staticmethod
     def _describes(plan: Plan, state: dict) -> bool:
         row = plan.db.execute("SELECT value FROM metadata WHERE name='signature'").fetchone()
-        try:
-            planned = json.loads(row[0]) if row else {}
-        except ValueError:
-            return False
-        return all(planned.get(name) == state.get(name) for name in ('build_config', 'region', 'locale'))
+        return describes(row[0] if row else None, state)
 
     def _installed_plan(self, state: dict) -> Plan:
         """The plan of the installed build.
@@ -951,13 +1035,11 @@ class Updater:
         try:
             if not self._describes(plan, state):
                 key = state['build_config']
-                path = self.root / 'Data/config' / key[:2] / key[2:4] / key
+                path = self.library.config_path(key)
                 if not path.is_file() or md5_file(path).hex() != key:
                     path = self.client.get_config(key)
-                signature = json.dumps({name: state.get(name) for name in ('product', 'build_config', 'region', 'locale')},
-                                       sort_keys=True)
-                self._fill_plan(plan, read_config(path.read_bytes()), signature, state['region'], state['locale'],
-                                stage=None)
+                self._fill_plan(plan, read_config(path.read_bytes()), plan_signature(state), state['region'],
+                                state['locale'], stage=None)
             return plan
         except BaseException:
             plan.close()
@@ -1002,7 +1084,7 @@ class Updater:
         if keyring:
             keys.append(keyring)
         for key in keys:
-            path = self.root / 'Data/config' / key[:2] / key[2:4] / key
+            path = self.library.config_path(key)
             try:
                 if md5_file(path).hex() != key:
                     raise StoreError('build configuration checksum mismatch')
@@ -1011,12 +1093,49 @@ class Updater:
         return {'client': self.code, 'verified_objects': count, 'ok': not bad, 'errors': bad}
 
 
+def same_build(state: dict, version: dict) -> bool:
+    """Whether a version row publishes the installed build, with the same product configuration."""
+    return (version['BuildConfig'] == state['build_config']
+            and version.get('ProductConfig') == state['version_record'].get('ProductConfig'))
+
+
 def update_available(library: Library, code: str, client: CDNClient) -> bool:
-    """Compare the installed build and keyring with the published ones."""
+    """Whether Blizzard publishes another build of the client.
+
+    A new CDN configuration or keyring of the installed build changes no game file, so it is
+    no update. refresh_published records it.
+    """
     state = library.state(code)
     if state is None:
         return False
     version, _ = client.discover()
-    if version['BuildConfig'] != state['build_config'] or version['CDNConfig'] != state['cdn_config']:
-        return True
-    return (client.runtime_keyring() or '') != (state.get('keyring') or '')
+    return not same_build(state, version)
+
+
+def refresh_published(library: Library, code: str, client: CDNClient) -> bool:
+    """Record the CDN configuration, CDN hosts and keyring Blizzard now publishes for the
+    installed build. Call inside library.locked(). Returns whether anything changed.
+
+    Blizzard republishes the CDN configuration of a build several times a day. It only says
+    where the content is, so the game files and the store stay as they are. A client with an
+    unfinished update is left to that update.
+    """
+    state = library.state(code)
+    if state is None or library.pending(code) is not None:
+        return False
+    version, cdn = client.discover()
+    if not same_build(state, version):
+        return False
+    keyring = client.runtime_keyring() or ''
+    if (version['CDNConfig'], keyring, cdn) == (state['cdn_config'], state.get('keyring') or '', state['cdn_record']):
+        return library.settle_build_info()
+    # The configurations first, so the state and .build.info never name one that is missing.
+    for key in filter(None, (version['CDNConfig'], keyring)):
+        atomic_bytes(library.config_path(key), client.get_config(key).read_bytes())
+    refreshed = state | {'version': version['VersionsName'], 'cdn_config': version['CDNConfig'],
+                         'version_record': version, 'cdn_record': cdn, 'keyring': keyring}
+    # In the order an update activates. A crash in between leaves .build.info ahead of the
+    # state, which the next start settles from the state, without the network.
+    library.write_build_info(replacing=refreshed)
+    atomic_json(library.client_dir(code) / 'state.json', refreshed)
+    return True
