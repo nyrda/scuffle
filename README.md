@@ -1,9 +1,9 @@
 # Scuffle
 
-Scuffle installs, updates and launches the public World of Warcraft clients
-without the Battle.net app. It skips Battle.net's own client, which often breaks
-under Wine and Proton, and keeps every installed WoW client in one folder so
-shared content is stored once.
+Scuffle installs, updates and launches World of Warcraft without the Battle.net
+app. It is made for Linux and the Steam Deck, where the Battle.net app often
+breaks under Wine and Proton, and it runs on Windows too. All installed WoW
+clients share one folder, so what they have in common is stored once.
 
 ![Scuffle with World of Warcraft: Forever ready to play and Classic Era updating](docs/screenshot.png)
 
@@ -19,13 +19,21 @@ shared content is stored once.
 - Non-destructive import from an existing Battle.net installation without
   downloading what you already have.
 
+## Scuffle does not modify the game
+
+Scuffle replaces the Battle.net app, not any part of the game. Downloading and
+updating from Blizzard's servers need no login. Scuffle signs you in on
+Battle.net's own page and starts the game the way the Battle.net app does. The
+game files stay exactly as Blizzard ships them. Scuffle never hooks into the
+game or reads its memory, and it does not need to stay open once the game runs.
+
+You can try it next to Battle.net. **Import…** copies your existing
+installation instead of downloading it again and leaves the original untouched,
+so you can go back at any time.
+
 Scuffle is not affiliated with or endorsed by Blizzard Entertainment. Unofficial
 launchers are not supported under Blizzard's EULA, so you use Scuffle at your
-own risk. Installing and updating need no Battle.net login at all: downloads
-come straight from Blizzard's public CDN and every piece of content is verified
-against its key. Scuffle runs `Wow.exe` unmodified, never injects into the game,
-reads its memory or automates gameplay, and does not need to stay running once
-the game starts. See [DESIGN.md](DESIGN.md) for how it works.
+own risk. See [DESIGN.md](DESIGN.md) for how it works.
 
 ## Install
 
