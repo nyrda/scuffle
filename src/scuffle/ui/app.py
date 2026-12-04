@@ -1507,10 +1507,19 @@ class MainWindow(QMainWindow):
         past = self.plays_past_update(code)
         self.phases[code] = 'Starting' if past else 'Checking for updates'
         self.sync_game_downloads()      # holds automatic updates before the game reads anything
+        # An update past its last stop is replacing the build. The start waits for it, then checks as usual.
+        finishing = past and self.downloads.activating(code)
+        if finishing:
+            past = False
+            self.phases[code] = 'Updating'
         self.refresh()
 
         def work():
             try:
+                while finishing and self.downloads.activating(code):
+                    time.sleep(0.2)
+                if finishing:
+                    post(self.bus.launch_phase, code, 'Checking for updates')
                 if not past:
                     cdn = CDNClient(cache_dir(), self.library.state(code)['region'], code)
                     if update_available(self.library, code, cdn):

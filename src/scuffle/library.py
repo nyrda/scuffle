@@ -506,6 +506,21 @@ class Library:
                 return True
         return False
 
+    def settle_build_info(self) -> bool:
+        """Rewrite .build.info from the installed states when a refresh stopped between the two.
+        Call inside locked(). An update under way writes it itself. Returns whether it was rewritten."""
+        if self.clients_dir.is_dir() and any(self.clients_dir.glob('*/pending.json')):
+            return False
+        path = self.root / '.build.info'
+        expected = build_info([self.state(code) for code in self.installed()])
+        try:
+            if path.read_bytes() == expected:
+                return False
+        except FileNotFoundError:
+            pass
+        atomic_bytes(path, expected)
+        return True
+
     def write_build_info(self, replacing: dict | None = None) -> None:
         states = [self.state(code) for code in self.installed()]
         if replacing:
@@ -1113,30 +1128,14 @@ def refresh_published(library: Library, code: str, client: CDNClient) -> bool:
         return False
     keyring = client.runtime_keyring() or ''
     if (version['CDNConfig'], keyring, cdn) == (state['cdn_config'], state.get('keyring') or '', state['cdn_record']):
-        return _settle_build_info(library)
+        return library.settle_build_info()
     # The configurations first, so the state and .build.info never name one that is missing.
     for key in filter(None, (version['CDNConfig'], keyring)):
         atomic_bytes(library.config_path(key), client.get_config(key).read_bytes())
     refreshed = state | {'version': version['VersionsName'], 'cdn_config': version['CDNConfig'],
                          'version_record': version, 'cdn_record': cdn, 'keyring': keyring}
     # In the order an update activates. A crash in between leaves .build.info ahead of the
-    # state, which the next refresh settles from the state, whatever Blizzard publishes then.
+    # state, which the next start settles from the state, without the network.
     library.write_build_info(replacing=refreshed)
     atomic_json(library.client_dir(code) / 'state.json', refreshed)
-    return True
-
-
-def _settle_build_info(library: Library) -> bool:
-    """Rewrite .build.info from the installed states when it differs, unless an update is under
-    way, which writes it itself. Returns whether it was rewritten."""
-    if any(library.clients_dir.glob('*/pending.json')):
-        return False
-    path = library.root / '.build.info'
-    expected = build_info([library.state(code) for code in library.installed()])
-    try:
-        if path.read_bytes() == expected:
-            return False
-    except FileNotFoundError:
-        pass
-    atomic_bytes(path, expected)
     return True

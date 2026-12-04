@@ -1597,15 +1597,20 @@ def test_a_new_cdn_hosts_row_of_the_installed_build_is_recorded(tmp_path):
         assert updater.verify()["ok"]
 
 
-def test_a_refresh_interrupted_after_build_info_is_settled_from_the_state_whatever_is_published(tmp_path):
-    from scuffle.library import refresh_published
+def test_a_refresh_interrupted_after_build_info_is_settled_at_the_next_start_without_the_network(tmp_path,
+                                                                                                 monkeypatch):
+    from scuffle.downloads import DownloadManager
+    from scuffle.settings import Settings
     root, build = tmp_path / "install", SyntheticBuild()
     run_build(root, FixtureCDN(build, tmp_path / "first"))
     library = Library(root)
-    # A crash after .build.info named a CDN configuration that Blizzard withdrew again.
+    # A crash after .build.info named a new CDN configuration, before the state did.
     library.write_build_info(replacing=library.state("wowf") | {"version_record": build.version | {
         "CDNConfig": "f" * 32}})
-    with library.locked():
-        assert refresh_published(library, "wowf", FixtureCDN(build, tmp_path / "second")) is True
-    with updater_for(root, FixtureCDN(build, tmp_path / "verify")) as updater:
-        assert updater.verify()["ok"]
+    monkeypatch.setattr(DownloadManager, "_run", lambda self: None)
+    manager = DownloadManager(Settings(root=str(root)), Library(root))
+    try:
+        with updater_for(root, FixtureCDN(build, tmp_path / "verify")) as updater:
+            assert updater.verify()["ok"]
+    finally:
+        manager.shutdown()

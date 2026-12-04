@@ -285,6 +285,20 @@ def test_recording_a_published_configuration_and_a_job_never_hold_the_folder_tog
     assert manager.refresh_published('wow', None) is False
 
 
+@pytest.mark.parametrize('first', ['play', 'activation'])
+def test_play_and_replacing_the_installed_build_exclude_each_other(managers, first):
+    manager = managers(auto_update=True)
+    job = manager.enqueue_automatic('wow', '12.0.7.1')
+    assert manager._next() is job
+    if first == 'play':
+        manager.set_playing(True)
+        assert manager._may_activate(job) is False and not manager.activating('wow')
+    else:
+        assert manager._may_activate(job) is True
+        manager.set_playing(True)           # too late to stop it, so the start waits for it
+        assert manager.activating('wow')
+
+
 def test_an_automatic_update_paused_or_resumed_by_hand_is_the_users_own(managers):
     manager = managers(auto_update=True)
     manager.enqueue_automatic('wow', '12.0.7.1')

@@ -1185,8 +1185,9 @@ Retail. Neither changes a game file, so `update_available` does not count them.
 `refresh_published` records them instead, and a new CDN hosts row as well: it
 writes the new configurations to `Data/config`, then `.build.info`, then the
 client's state, in the order an update activates. A crash in between leaves
-`.build.info` ahead of the state, and the next refresh rewrites it from the
-installed states, whatever Blizzard publishes by then. It runs after the update
+`.build.info` ahead of the state. The download manager rewrites it from the
+installed states when it opens the folder, before its worker starts, without
+the network and whatever Blizzard publishes by then. It runs after the update
 check has posted its answer, for the folder that check read, through
 `DownloadManager.refresh_published`, which takes the folder only between jobs
 and keeps the worker from starting one meanwhile. A busy queue, a pending
@@ -1274,7 +1275,13 @@ and the installed build stays whole. `Library.playable` says so from
 `pending.json`: no update, or one that is still preparing or downloading. The
 `activating` phase is written before the indexes are published, and a retry of
 an activation that a crash interrupted carries `replacing` in every phase, since
-some files may already be the new build's. While
+some files may already be the new build's.
+
+The worker decides to activate in `DownloadManager._may_activate`, under the
+queue lock that `set_playing` takes too. A Play that holds the update first
+stops it there. Otherwise the decision marks the client as activating, and Play
+finds that after its hold, waits as **Updating** until the activation is done,
+and then checks for updates and starts as usual. While
 the client's automatic update is queued, running or held and the client is
 playable, its page, its shortcut and the tray offer Play. Play holds the update
 from its first phase through `set_playing`, skips the check for a newer build

@@ -2426,6 +2426,43 @@ def test_play_starts_the_installed_build_ahead_of_an_automatic_update_which_carr
     assert automatic(window, 'wowf') == ('update', QUEUED, True)
 
 
+def test_a_start_waits_for_an_update_that_is_already_replacing_the_build(qt, window, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scuffle.downloads import DownloadManager, RUNNING
+    from scuffle.ui import app as ui
+    monkeypatch.setattr(DownloadManager, '_run', lambda self: None)
+    window.settings.root = str(tmp_path / 'games')
+    window.settings.auto_update = True
+    window.open_library()
+    installed(window, monkeypatch, ['wowf'])
+    window.populate()
+    window.on_updates({'wowf': '1.60.2.71200'})
+    window.downloads.job('wowf').status = RUNNING
+    replacing = {'wowf': True}
+    monkeypatch.setattr(window.downloads, 'activating', lambda code: replacing.get(code, False))
+    checks, started, release = [], [], threading.Event()
+
+    class Game:
+        returncode, started = 0, time.time()
+
+        def wait(self):
+            assert release.wait(30)
+    monkeypatch.setattr(ui, 'CDNClient', lambda *args: None)
+    monkeypatch.setattr(ui, 'update_available', lambda *args: checks.append(True) or False)
+    monkeypatch.setattr(window, 'launcher', lambda: SimpleNamespace(
+        play=lambda code, sign_in, mode=None, status=None: (started.append(code), Game())[1]))
+    window.play('wowf')
+    assert window.phases['wowf'] == 'Updating'
+    time.sleep(0.5)
+    qt.processEvents()
+    assert not started and not checks
+    replacing['wowf'] = False                   # the new build is in place
+    wait_until(qt, lambda: window.phases.get('wowf') == 'Running')
+    assert started == ['wowf'] and checks == [True]
+    release.set()
+    wait_until(qt, lambda: 'wowf' not in window.phases)
+
+
 def test_a_start_whose_check_meets_a_just_queued_automatic_update_goes_ahead_of_it(qt, window, tmp_path,
                                                                                  monkeypatch):
     from scuffle.downloads import DownloadManager, PAUSED
