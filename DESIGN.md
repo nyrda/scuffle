@@ -470,6 +470,32 @@ long operations report progress as events. Downloads and sign-in can be
 cancelled. The update check and ticket exchange before a launch take seconds
 and run to completion.
 
+### The interface
+
+`ui/app.py` holds `MainWindow`. It owns the state that every page reads, such
+as the launch phases, the waiting updates and the messages, and its `refresh`
+turns that state into what the list, the pages and the download bar show.
+
+A feature with state of its own is a part beside the window. A part is a
+`Part` from `ui/bus.py`. It holds the window and reaches everything else
+through it.
+
+| Part | Holds |
+| --- | --- |
+| `accounts` | the account controls in the sidebar and a sign-in under way |
+| `import_flow` | the search for installations to import |
+| `move_flow` | the offer and the outcome of moving the installation folder |
+| `self_update` | the newer Scuffle release and how far its update is |
+| `start_requests` | the starts a shortcut asked for and the ones waiting for a game |
+| `background` | the tray icon and whether the window is hidden in it |
+
+A part that starts worker threads has signals of its own for their results.
+The window's own workers answer through `Bus`.
+
+`ui/pages/` has one module for each page, and `pages/base.py` holds what they
+share. A page shows what the window gives it and says through signals what the
+user asked for. The settings page also saves the settings itself.
+
 ## Updating Scuffle
 
 `selfupdate.py` reads GitHub's latest release once a day, without an account.

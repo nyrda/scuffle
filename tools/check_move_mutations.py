@@ -11,6 +11,7 @@ LIB = 'src/scuffle/library.py'
 QUEUE = 'src/scuffle/downloads.py'
 LAUNCH = 'src/scuffle/launch.py'
 APP = 'src/scuffle/ui/app.py'
+MOVE_FLOW = 'src/scuffle/ui/move_flow.py'
 
 
 def test(name, parameter='', file='move'):
@@ -78,12 +79,12 @@ MUTATIONS = [
     ('ignore-cancel', [BUSY], [
         replace(QUEUE, 'cancelled=lambda: task.cancel_requested or self._stopping', 'cancelled=lambda: False')]),
     ('window-skips-recovery', [UI_RECOVER], [
-        replace(APP, '        self.move_notice = self.recover_move()', '        self.move_notice = None')]),
+        replace(APP, '        self.move_notice = recover_move(self.settings)', '        self.move_notice = None')]),
     ('worker-skips-the-leftover-copy', [UI_RECOVER], [
         replace(QUEUE, '        if record:\n            self.moving = MoveTask(', '        if False:\n            self.moving = MoveTask(')]),
     ('offer-move-while-busy', [UI_OFFER + '[job]', UI_OFFER + '[game]'], [
-        replace(APP, '    def move_reason(self) -> str:\n        """Why the installation folder cannot move now, or nothing."""\n',
-                '    def move_reason(self) -> str:\n        """Why the installation folder cannot move now, or nothing."""\n        return \'\'\n')]),
+        replace(MOVE_FLOW, '    def reason(self) -> str:\n        """Why the installation folder cannot move now, or nothing."""\n',
+                '    def reason(self) -> str:\n        """Why the installation folder cannot move now, or nothing."""\n        return \'\'\n')]),
 ]
 
 

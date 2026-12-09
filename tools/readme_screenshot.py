@@ -57,7 +57,7 @@ def main() -> None:
     } if code in INSTALLED else None
     window.settings.last_played = {code: DAY for code in INSTALLED}
     window.on_storage({'stored': 250_900_000_000, 'clients': {code: size for code, (_, size) in INSTALLED.items()}})
-    login = screens.fake_login(window.vault(), 1)
+    login = screens.fake_login(window.accounts.vault(), 1)
     login.save_battle_tag('Adventurer#1234')
     login.save_accounts(1, [{'id': 11, 'name': 'ADVENTURER', 'region': 'US'}])
     # Classic Era updates in the bar below while Forever is ready to play.

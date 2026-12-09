@@ -91,14 +91,15 @@ def test_mode_buttons_are_replaced_not_added_when_switching_clients(qt):
 def window(qt, tmp_path, monkeypatch):
     """A window with empty settings, so the user's real configuration is never read or written."""
     from scuffle import discovery, settings as settings_module
-    from scuffle.ui import app as ui
+    from scuffle.ui import accounts, app as ui
 
     def offline(url, *args, **kwargs):
         raise OSError('Tests never reach the version service')
     monkeypatch.setattr(discovery, 'fetch', offline)
     for name in ['config_dir', 'data_dir', 'cache_dir']:
         monkeypatch.setattr(settings_module, name, lambda name=name: tmp_path / name)
-        monkeypatch.setattr(ui, name, lambda name=name: tmp_path / name, raising=False)
+        for module in (ui, accounts):
+            monkeypatch.setattr(module, name, lambda name=name: tmp_path / name, raising=False)
     window = ui.MainWindow()
     # As after the user chose their own browser. The tests of Scuffle's sign-in window turn this off.
     window.settings.sign_in_with_browser = True
@@ -246,13 +247,13 @@ def test_the_sidebar_cannot_start_a_second_sign_in_during_one(qt, window, monkey
     window.open_library()
     monkeypatch.setattr(window.library, 'installed', lambda: ['wow'])
     before = window.client_list.currentItem()
-    window.on_sign_in_requested('https://example.invalid/login')
+    window.accounts.on_sign_in_requested('https://example.invalid/login')
     # Signing out, or starting another sign-in, would race for the single-use ticket.
-    assert not window.account_button.isEnabled()
+    assert not window.accounts.button.isEnabled()
     assert not window.settings_button.isEnabled()
     assert window.client_list.viewport().testAttribute(Qt.WA_TransparentForMouseEvents)
-    window.on_sign_in_finished(None)
-    assert window.account_button.isEnabled() and window.settings_button.isEnabled()
+    window.accounts.on_sign_in_finished(None)
+    assert window.accounts.button.isEnabled() and window.settings_button.isEnabled()
     assert window.client_list.currentItem() is before
 
 
@@ -328,10 +329,10 @@ def test_files_cannot_be_checked_while_the_game_runs(qt, window, tmp_path, monke
 def test_the_download_bar_cannot_switch_clients_during_a_sign_in(qt, window, monkeypatch):
     monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
     before = window.selected()
-    window.on_sign_in_requested('https://example.invalid/login')
+    window.accounts.on_sign_in_requested('https://example.invalid/login')
     window.open_client('wow_classic' if before != 'wow_classic' else 'wow')
     assert window.selected() == before
-    window.on_sign_in_finished(None)
+    window.accounts.on_sign_in_finished(None)
 
 
 def test_a_downloading_test_client_stays_listed_after_unchecking_it(qt, window, tmp_path):
@@ -677,10 +678,11 @@ def test_the_window_opens_before_the_version_service_answers_and_uses_the_answer
     import time
     from pathlib import Path
     from scuffle import catalog, discovery, settings as settings_module
-    from scuffle.ui import app as ui
+    from scuffle.ui import accounts, app as ui
     for name in ['config_dir', 'data_dir', 'cache_dir']:
         monkeypatch.setattr(settings_module, name, lambda name=name: tmp_path / name)
-        monkeypatch.setattr(ui, name, lambda name=name: tmp_path / name, raising=False)
+        for module in (ui, accounts):
+            monkeypatch.setattr(module, name, lambda name=name: tmp_path / name, raising=False)
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
     answer = threading.Event()
 
@@ -1526,7 +1528,7 @@ def test_adding_an_account_refuses_the_address_of_one_already_signed_in(qt, wind
         def sign_in(self, version, sign_in):
             tickets.append(sign_in('https://eu.account.battle.net/login/?externalChallenge=login&app=wow').ticket)
     monkeypatch.setattr(window, 'launcher', lambda: Launcher())
-    window.sign_in_from_sidebar()           # Add account…
+    window.accounts.sign_in()           # Add account…
     page = window.sign_in_page
     deadline = time.monotonic() + 5
     while not page.active and time.monotonic() < deadline:
@@ -1550,23 +1552,23 @@ def test_the_wow_account_choice_shows_only_with_several_accounts_and_is_saved(qt
     main, second = {'id': 11, 'name': 'WANDERER', 'region': 'EU'}, {'id': 12, 'name': 'WoW1', 'region': 'EU'}
     login.save_accounts(5, [main])
     window.refresh()
-    assert window.game_account_row.isHidden()
+    assert window.accounts.game_account_row.isHidden()
     login.save_accounts(5, [main, second])
     window.refresh()
-    assert not window.game_account_row.isHidden()
-    assert 'Ask in the game' in window.game_account_button.text()
-    actions = {action.text(): action for action in window.game_account_menu().actions()}
+    assert not window.accounts.game_account_row.isHidden()
+    assert 'Ask in the game' in window.accounts.game_account_button.text()
+    actions = {action.text(): action for action in window.accounts.game_account_menu().actions()}
     assert actions['Ask in the game'].isChecked()
     actions['WoW1 · EU'].trigger()
-    assert Settings.load().game_accounts == {'5': 12} and 'WoW1' in window.game_account_button.text()
-    actions = {action.text(): action for action in window.game_account_menu().actions()}
+    assert Settings.load().game_accounts == {'5': 12} and 'WoW1' in window.accounts.game_account_button.text()
+    actions = {action.text(): action for action in window.accounts.game_account_menu().actions()}
     assert actions['WoW1 · EU'].isChecked() and not actions['Ask in the game'].isChecked()
     actions['Ask in the game'].trigger()
     assert Settings.load().game_accounts == {}
     # Signed out, the choice stays for the same login and the list is gone.
     vault.forget()
     window.refresh()
-    assert window.game_account_row.isHidden()
+    assert window.accounts.game_account_row.isHidden()
 
 
 
@@ -1578,33 +1580,33 @@ def test_the_sidebar_switches_battle_net_accounts_and_signs_out_of_one(qt, windo
     first.save_accounts(5, [{'id': 11, 'name': 'WANDERER', 'region': 'EU'}, {'id': 12, 'name': 'WoW1', 'region': 'EU'}])
     window.refresh()
     # One account reads as before, with the account's name on the button that offers adding another.
-    assert 'Signed in' in window.account.text() and window.account_button.text() == 'Wanderer#7395 ▾'
-    assert not window.game_account_row.isHidden()
-    actions = {action.text(): action for action in window.account_menu().actions()}
+    assert 'Signed in' in window.accounts.status.text() and window.accounts.button.text() == 'Wanderer#7395 ▾'
+    assert not window.accounts.game_account_row.isHidden()
+    actions = {action.text(): action for action in window.accounts.menu().actions()}
     assert list(actions) == ['Wanderer#7395', '', 'Add account…', 'Sign out of this account']
     assert actions['Wanderer#7395'].isChecked()
 
     second = save_login(vault, 6)       # added and active, without a BattleTag
     window.refresh()
-    assert window.account_button.text() == 'Account 2 ▾' and window.game_account_row.isHidden()
-    actions = {action.text(): action for action in window.account_menu().actions()}
+    assert window.accounts.button.text() == 'Account 2 ▾' and window.accounts.game_account_row.isHidden()
+    actions = {action.text(): action for action in window.accounts.menu().actions()}
     assert actions['Account 2'].isChecked() and not actions['Wanderer#7395'].isChecked()
     actions['Wanderer#7395'].trigger()
-    assert window.account_button.text() == 'Wanderer#7395 ▾' and not window.game_account_row.isHidden()
+    assert window.accounts.button.text() == 'Wanderer#7395 ▾' and not window.accounts.game_account_row.isHidden()
 
     # No switching or signing out while a game starts with the active account's session.
     window.phases['wow'] = 'Connecting'
     window.refresh()
-    assert not window.account_button.isEnabled()
+    assert not window.accounts.button.isEnabled()
     window.phases.clear()
     window.refresh()
 
-    {action.text(): action for action in window.account_menu().actions()}['Sign out of this account'].trigger()
+    {action.text(): action for action in window.accounts.menu().actions()}['Sign out of this account'].trigger()
     assert [login.key for login in vault.logins()] == [second.key] and second.has_session()
-    assert window.account_button.text() == 'Account 2 ▾'
-    {action.text(): action for action in window.account_menu().actions()}['Sign out of this account'].trigger()
-    assert window.account.text() == 'Not signed in' and window.account_button.text() == 'Sign in'
-    assert window.account_menu() is None
+    assert window.accounts.button.text() == 'Account 2 ▾'
+    {action.text(): action for action in window.accounts.menu().actions()}['Sign out of this account'].trigger()
+    assert window.accounts.status.text() == 'Not signed in' and window.accounts.button.text() == 'Sign in'
+    assert window.accounts.menu() is None
 
 def test_a_running_game_closes_and_shift_turns_the_button_into_force_quit(qt, window, tmp_path, monkeypatch):
     from types import SimpleNamespace
@@ -1716,14 +1718,15 @@ def unseen(qt, tmp_path, monkeypatch):
     """A window as a shortcut starts it: not shown, with an installation folder and Retail installed."""
     from scuffle import discovery, settings as settings_module
     from scuffle.settings import Settings
-    from scuffle.ui import app as ui
+    from scuffle.ui import accounts, app as ui
 
     def offline(url, *args, **kwargs):
         raise OSError('Tests never reach the version service')
     monkeypatch.setattr(discovery, 'fetch', offline)
     for name in ['config_dir', 'data_dir', 'cache_dir']:
         monkeypatch.setattr(settings_module, name, lambda name=name: tmp_path / name)
-        monkeypatch.setattr(ui, name, lambda name=name: tmp_path / name, raising=False)
+        for module in (ui, accounts):
+            monkeypatch.setattr(module, name, lambda name=name: tmp_path / name, raising=False)
     Settings(root=str(tmp_path / 'games')).save()
     quits = []
     monkeypatch.setattr(ui.QApplication, 'quit', lambda: quits.append(True))
@@ -1748,7 +1751,7 @@ def settle(qt):
 
 @pytest.mark.parametrize('wait', [False, True])
 def test_a_shortcut_starts_a_ready_client_without_showing_the_window(qt, unseen, wait):
-    unseen.start_shortcut({'play': 'wow_classic_era', 'mode': 'hardcore', 'wait': wait})
+    unseen.start_requests.start_shortcut({'play': 'wow_classic_era', 'mode': 'hardcore', 'wait': wait})
     settle(qt)
     assert unseen.started == [('wow_classic_era', 'hardcore')]
     assert not unseen.quits                 # still starting
@@ -1780,7 +1783,7 @@ def test_a_shortcut_opens_the_window_on_a_client_that_needs_something_first(qt, 
         atomic_json(unseen.library.client_dir('wow') / 'pending.json', {'phase': 'activating'})
     if need == 'downloading':
         unseen.downloads.jobs.append(Job('wow', 'update', status=QUEUED))
-    unseen.start_shortcut({'play': code, 'mode': None, 'wait': True})
+    unseen.start_requests.start_shortcut({'play': code, 'mode': None, 'wait': True})
     if need == 'did-not-start':
         assert unseen.started and not unseen.isVisible()
         unseen.on_task_finished('wow', 'World of Warcraft did not start. Check its runtime and try again.')
@@ -1790,15 +1793,15 @@ def test_a_shortcut_opens_the_window_on_a_client_that_needs_something_first(qt, 
     assert bool(unseen.started) is (need == 'did-not-start')
     assert queued == ([('wow', 'update')] if need in ('update', 'hidden-and-behind') else [])
     # Shown once, the window is the user's, and stays after the shortcut is done.
-    assert not unseen.waiters and not unseen.quits
+    assert not unseen.start_requests.waiters and not unseen.quits
 
 
 def test_a_shortcut_with_the_tray_setting_on_still_stops_the_queue_when_it_quits(qt, unseen, monkeypatch):
     stopped = []
     monkeypatch.setattr(unseen.downloads, 'shutdown', lambda: stopped.append(True))
-    monkeypatch.setattr(unseen.tray, 'available', lambda: True)
+    monkeypatch.setattr(unseen.background.tray, 'available', lambda: True)
     unseen.settings.keep_in_tray = True
-    unseen.start_shortcut({'play': 'wow_classic_era', 'mode': None, 'wait': False})
+    unseen.start_requests.start_shortcut({'play': 'wow_classic_era', 'mode': None, 'wait': False})
     settle(qt)
     unseen.on_phase('wow_classic_era', 'Running')
     settle(qt)
@@ -1808,11 +1811,11 @@ def test_a_shortcut_with_the_tray_setting_on_still_stops_the_queue_when_it_quits
 
 def test_a_shortcut_that_needs_a_sign_in_shows_the_sign_in_page(qt, unseen, monkeypatch):
     monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
-    unseen.start_shortcut({'play': 'wow', 'wait': False})
+    unseen.start_requests.start_shortcut({'play': 'wow', 'wait': False})
     assert unseen.started == [('wow', None)] and not unseen.isVisible()
-    unseen.on_sign_in_requested('https://example.invalid/login')
+    unseen.accounts.on_sign_in_requested('https://example.invalid/login')
     assert unseen.isVisible() and unseen.stack.currentWidget() is unseen.sign_in_page
-    unseen.on_sign_in_finished(None)
+    unseen.accounts.on_sign_in_finished(None)
 
 
 class Reply:
@@ -1835,10 +1838,10 @@ def test_a_running_window_takes_over_a_shortcut_and_says_when_the_game_has_exite
     monkeypatch.setattr(window, 'play', lambda code, mode=None: (started.append((code, mode)),
                                                                  window.on_phase(code, 'Connecting')))
     refused = Reply()
-    window.on_request({'play': 'wow_classic_era', 'mode': 'arena', 'wait': True}, refused)
+    window.start_requests.on_request({'play': 'wow_classic_era', 'mode': 'arena', 'wait': True}, refused)
     assert refused.sent == [{'error': 'Classic Era has no game mode \'arena\'.'}] and refused.closed
     reply = Reply()
-    window.on_request({'play': 'wow_classic_era', 'mode': 'sod', 'wait': True}, reply)
+    window.start_requests.on_request({'play': 'wow_classic_era', 'mode': 'sod', 'wait': True}, reply)
     assert started == [('wow_classic_era', 'sod')]
     # The game's file lets the shortcut keep waiting for it should this window close first.
     executable = str(window.library.root / '_retail_' / 'Wow.exe')
@@ -1951,9 +1954,9 @@ def test_import_from_a_chosen_folder_explains_a_folder_without_an_installation(q
     window.open_library()
     window.client_list.select('wow')
     window.refresh()
-    window.open_import()
+    window.import_flow.open()
     (tmp_path / 'empty').mkdir()
-    window.choose_import_folder()
+    window.import_flow.choose_folder()
     assert window.stack.currentWidget() is window.import_folder_page
     window.import_folder_page.path.setText(str(tmp_path / 'empty'))
     window.import_folder_page.choose()
@@ -2123,11 +2126,11 @@ def test_closing_with_the_tray_setting_keeps_downloads_running_until_quit(qt, wi
         window.close()
         if tray:
             # Hidden with a way back, and the download carries on.
-            assert window.isHidden() and window.tray.available()
+            assert window.isHidden() and window.background.tray.available()
             assert window.downloads.job('wow').status == QUEUED
             window.quit()
         # Without a tray, closing quits as it always did. Quit from the tray does the same.
-        assert window.isHidden() and not window.tray.icon.isVisible()
+        assert window.isHidden() and not window.background.tray.icon.isVisible()
         assert window.downloads.job('wow').status == PAUSED
         saved = json.loads((downloads.data_dir() / 'downloads.json').read_text())
         assert [(job['client'], job['status']) for job in saved['jobs']] == [('wow', PAUSED)]
@@ -2168,7 +2171,7 @@ def test_the_tray_starts_a_client_as_its_main_button_does(qt, window, tmp_path, 
     window.populate()
     window.updates['wowf'] = True
     window.refresh()
-    actions = window.tray.client_actions
+    actions = window.background.tray.client_actions
     assert actions['wowf'].text() == 'Update Forever'
     assert actions['wow'].text() == 'Sign in and play World of Warcraft'
     actions['wowf'].trigger()
@@ -2403,7 +2406,7 @@ def test_play_starts_the_installed_build_ahead_of_an_automatic_update_which_carr
     window.refresh()
     page, play = window.client_page, ('Play', 'Sign in and play')
     assert page.primary.text() in play and page.primary.isEnabled()
-    assert window.tray.client_actions['wowf'].text().startswith(play) and window.tray.client_actions['wowf'].isEnabled()
+    assert window.background.tray.client_actions['wowf'].text().startswith(play) and window.background.tray.client_actions['wowf'].isEnabled()
     checks, started, release = [], [], threading.Event()
 
     class Game:
@@ -2503,7 +2506,7 @@ def test_the_update_check_answers_before_recording_configurations_and_only_for_i
         return False
     monkeypatch.setattr(window.downloads, 'refresh_published', refresh)
     ui.MainWindow.check_updates(window)
-    wait_until(qt, lambda: not window._checking)        # answered while the refresh still waits
+    wait_until(qt, lambda: not window.checking_updates)        # answered while the refresh still waits
     assert window.updates['wowf'] is False and not refreshed
     release.set()
     wait_until(qt, lambda: refreshed == ['wowf'])
@@ -2546,7 +2549,7 @@ def test_the_tray_says_when_the_next_check_runs_and_checks_now(qt, window, tmp_p
     monkeypatch.setattr(window, 'check_updates', lambda: checks.append(True))
     window.update_timer.start(270_000)        # 4.5 minutes, as the minute starts
     window.refresh()
-    tray = window.tray
+    tray = window.background.tray
     assert tray.next_check.text() == 'Next check in 5 min' and not tray.next_check.isEnabled()
     tray.check_action.trigger()
     assert checks == [True]
@@ -2561,20 +2564,20 @@ def test_a_start_at_sign_in_stays_in_the_tray_and_shows_the_window_without_one(q
     monkeypatch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', staticmethod(lambda: available['tray']))
     try:
         window.hide()
-        window.start_in_tray()
-        window.check_tray()
+        window.background.start_in_tray()
+        window.background.check_tray()
         assert window.isHidden()
         # A second start at sign-in, or the entry run again, leaves it there.
         reply = Reply()
-        window.on_request({'tray': True}, reply)
+        window.start_requests.on_request({'tray': True}, reply)
         assert window.isHidden() and reply.sent == [{'ok': True}]
         # A tray bar that starts later gets a moment. One that never comes shows the window.
         available['tray'] = False
-        window.check_tray()
+        window.background.check_tray()
         assert window.isHidden()
-        monkeypatch.setattr(ui, 'TRAY_GRACE', 0)
-        window.start_in_tray()
-        window.check_tray()
+        monkeypatch.setattr('scuffle.ui.background.TRAY_GRACE', 0)
+        window.background.start_in_tray()
+        window.background.check_tray()
         assert window.isVisible()
     finally:
         QApplication.setQuitOnLastWindowClosed(True)
@@ -2612,13 +2615,13 @@ def self_update_release(asset='Scuffle.exe'):
 def found_self_update(qt, window, monkeypatch, release):
     from scuffle import selfupdate
     monkeypatch.setattr(selfupdate, 'latest', lambda: release)
-    window.self_checked = None
-    window.check_self_update()
+    window.self_update.checked = None
+    window.self_update.check()
     deadline = time.monotonic() + 5
-    while window.self_release is not release and time.monotonic() < deadline:
+    while window.self_update.release is not release and time.monotonic() < deadline:
         qt.processEvents()
     window.refresh()
-    assert window.self_release is release
+    assert window.self_update.release is release
 
 
 def test_a_scuffle_update_waits_for_the_game_then_installs_and_restarts(qt, window, monkeypatch):
@@ -2630,19 +2633,19 @@ def test_a_scuffle_update_waits_for_the_game_then_installs_and_restarts(qt, wind
     page = window.settings_page
     assert '9.0.0 is out' in window.client_page.banner.text.text()
     assert window.client_page.banner.action.text() == 'Update and restart'
-    assert window.self_update_menu_text() == 'Update Scuffle to 9.0.0'
+    assert window.self_update.menu_text() == 'Update Scuffle to 9.0.0'
 
     window.phases['wow'] = 'Running'
     window.client_page.banner.action.click()
     window.refresh()
     qt.processEvents()
-    assert installed == [] and window.self_state == 'waiting' and 'when the game is finished' in page.self_update_note.text()
+    assert installed == [] and window.self_update.state == 'waiting' and 'when the game is finished' in page.self_update_note.text()
     assert not page.self_update_now.isEnabled()
 
     window.phases.clear()
     window.refresh()
     assert wait_for(qt, lambda: quit_calls)
-    assert installed == ['9.0.0'] and window.restart_after_quit
+    assert installed == ['9.0.0'] and window.self_update.restart_after_quit
 
 
 def test_a_scuffle_update_never_restarts_over_a_game_that_started_while_it_downloaded(qt, window, monkeypatch):
@@ -2651,14 +2654,14 @@ def test_a_scuffle_update_never_restarts_over_a_game_that_started_while_it_downl
     monkeypatch.setattr(selfupdate, 'install', lambda release, progress: None)
     monkeypatch.setattr(window, 'quit', lambda: quit_calls.append(True))
     found_self_update(qt, window, monkeypatch, self_update_release())
-    window.start_self_update()
+    window.self_update.start()
     window.phases['wow'] = 'Running'
-    assert wait_for(qt, lambda: window.self_state == 'installed')
+    assert wait_for(qt, lambda: window.self_update.state == 'installed')
     window.refresh()
     assert not quit_calls and 'It is installed' in window.settings_page.self_update_note.text()
     window.phases.clear()
     window.refresh()
-    assert quit_calls and window.restart_after_quit
+    assert quit_calls and window.self_update.restart_after_quit
 
 
 def test_a_failed_scuffle_update_says_why_and_can_be_tried_again(qt, window, monkeypatch):
@@ -2668,19 +2671,19 @@ def test_a_failed_scuffle_update_says_why_and_can_be_tried_again(qt, window, mon
         raise selfupdate.UpdateError('The download does not match the checksum of the release')
     monkeypatch.setattr(selfupdate, 'install', fails)
     found_self_update(qt, window, monkeypatch, self_update_release())
-    window.start_self_update()
+    window.self_update.start()
     assert wait_for(qt, lambda: 'could not update itself' in window.client_page.banner.text.text())
     assert 'checksum' in window.client_page.banner.text.text()
-    assert window.self_state == '' and not window.restart_after_quit and window.settings_page.self_update_now.isEnabled()
+    assert window.self_update.state == '' and not window.self_update.restart_after_quit and window.settings_page.self_update_now.isEnabled()
 
 
 def test_a_skipped_scuffle_version_stays_quiet(qt, window, monkeypatch):
     release = self_update_release()
     found_self_update(qt, window, monkeypatch, release)
     window.settings_page.self_update_skip.click()
-    assert window.settings.skipped_self_update == '9.0.0' and window.self_update_menu_text() == ''
+    assert window.settings.skipped_self_update == '9.0.0' and window.self_update.menu_text() == ''
     assert not window.messages.get('') and 'You skipped' in window.settings_page.self_update_note.text()
-    window.on_self_update_found(release)
+    window.self_update.on_found(release)
     assert not window.messages.get('')
 
 
@@ -2689,7 +2692,7 @@ def test_a_managed_installation_is_only_told_about_a_new_scuffle(qt, window, mon
     opened = []
     monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url.toString()))
     found_self_update(qt, window, monkeypatch, self_update_release(asset=''))
-    assert window.client_page.banner.action.text() == 'Release notes' and window.self_update_menu_text() == ''
+    assert window.client_page.banner.action.text() == 'Release notes' and window.self_update.menu_text() == ''
     assert window.settings_page.self_update_now.isHidden()
     window.client_page.banner.action.click()
     assert opened == ['https://github.com/nyrda/scuffle/releases/tag/v9.0.0']
@@ -2700,8 +2703,8 @@ def test_the_update_check_stays_off_when_the_user_turned_it_off(qt, window, monk
     asked = []
     monkeypatch.setattr(selfupdate, 'latest', lambda: asked.append(True))
     window.settings.check_self_updates = False
-    window.self_checked = None
-    window.check_self_update()
+    window.self_update.checked = None
+    window.self_update.check()
     for _ in range(20):
         qt.processEvents()
     assert not asked
@@ -2811,9 +2814,9 @@ def test_only_the_address_the_sign_in_ends_at_is_taken_for_a_ticket(qt, sign_in_
 def test_a_kept_browser_session_signs_in_without_showing_the_page(qt, unseen, sign_in_address):
     unseen.settings.sign_in_with_browser = False
     session = b'login=known; HttpOnly; domain=eu.account.battle.net; path=/'
-    unseen.on_sign_in_requested(sign_in_address, session)
-    assert until(qt, unseen._sign_in_done.is_set)
-    [result] = unseen._sign_in_result
+    unseen.accounts.on_sign_in_requested(sign_in_address, session)
+    assert until(qt, unseen.accounts._sign_in_done.is_set)
+    [result] = unseen.accounts._sign_in_result
     assert result.ticket == b'EU-0123abcd-314159265' and result.how == 'with the kept browser session'
     assert b'login=known' in result.web_session and b'seen=again' in result.web_session
     # Nobody was asked anything: the window stayed hidden and no page was locked.
@@ -2823,13 +2826,13 @@ def test_a_kept_browser_session_signs_in_without_showing_the_page(qt, unseen, si
 
 def test_a_browser_session_battlenet_no_longer_knows_shows_the_page(qt, unseen, sign_in_address):
     unseen.settings.sign_in_with_browser = False
-    unseen.on_sign_in_requested(sign_in_address, b'login=ended; domain=eu.account.battle.net; path=/')
+    unseen.accounts.on_sign_in_requested(sign_in_address, b'login=ended; domain=eu.account.battle.net; path=/')
     assert not unseen.isVisible()               # not before Battle.net's page asks
     assert until(qt, unseen.isVisible)
     assert unseen.stack.currentWidget() is unseen.sign_in_page and not unseen.settings_button.isEnabled()
     sign_in_as_the_user(qt, unseen.sign_in_page)
-    assert until(qt, unseen._sign_in_done.is_set)
-    [result] = unseen._sign_in_result
+    assert until(qt, unseen.accounts._sign_in_done.is_set)
+    [result] = unseen.accounts._sign_in_result
     assert result.how == 'in the sign-in window' and b'login=known' in result.web_session
     assert unseen.stack.currentWidget() is unseen.client_page and unseen.settings_button.isEnabled()
 
@@ -2839,7 +2842,7 @@ def test_the_users_choice_of_their_own_browser_is_kept(qt, window, monkeypatch, 
     opened = []
     monkeypatch.setattr(pages.sign_in, 'open_browser', opened.append)
     window.settings.sign_in_with_browser = False
-    window.on_sign_in_requested(sign_in_address)
+    window.accounts.on_sign_in_requested(sign_in_address)
     page = window.sign_in_page
     assert page.embedded and page.switch_button.text() == 'Use my browser instead'
     page.switch_button.click()
@@ -2847,10 +2850,10 @@ def test_the_users_choice_of_their_own_browser_is_kept(qt, window, monkeypatch, 
     assert not page.embedded and opened == [sign_in_address] and page.web.view is None
     assert not page.manual.isHidden() and Settings.load().sign_in_with_browser
     page.take(REDIRECT, explicit=True)
-    assert window._sign_in_result[0].ticket == b'EU-0123abcd-314159265'
-    assert window._sign_in_result[0].web_session is None
+    assert window.accounts._sign_in_result[0].ticket == b'EU-0123abcd-314159265'
+    assert window.accounts._sign_in_result[0].web_session is None
     # And back again.
-    window.on_sign_in_requested(sign_in_address)
+    window.accounts.on_sign_in_requested(sign_in_address)
     assert not page.embedded and page.switch_button.text() == 'Sign in here'
     page.switch_button.click()
     assert page.embedded and not Settings.load().sign_in_with_browser
@@ -2978,13 +2981,13 @@ def test_idle_tray_slows_refresh_timer_and_restores_it_on_show(qt, window, tmp_p
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
     assert window.refresh_timer.interval() == 1000
-    window.hide_to_tray()
+    window.background.hide_to_tray()
     assert window.refresh_timer.interval() == 60_000
     window.show_window()
     assert window.refresh_timer.interval() == 1000
     # Active work keeps the 1-second cadence even while hidden in the tray.
     window.phases['wow'] = 'Running'
-    window.hide_to_tray()
+    window.background.hide_to_tray()
     assert window.refresh_timer.interval() == 1000
     window.phases.clear()
     window.refresh()
@@ -3005,8 +3008,8 @@ def test_sign_in_from_sidebar_shows_error_banner_when_launcher_fails(qt, window,
     window.open_library()
     installed(window, monkeypatch, ['wow'])
     monkeypatch.setattr(window, 'launcher', lambda: (_ for _ in ()).throw(LaunchError('No Proton build was found.')))
-    window.sign_in_from_sidebar()
-    wait_until(qt, lambda: not window._signing_in)
+    window.accounts.sign_in()
+    wait_until(qt, lambda: not window.accounts.signing_in)
     assert 'No Proton build was found.' in window.client_page.banner.text.text()
 
 

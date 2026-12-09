@@ -82,15 +82,15 @@ def main(output: Path) -> None:
     window.client_list.select('wow')
     shot('01-installed-ready')
     # Signed in with two WoW accounts: the game asks until one is picked in the sidebar.
-    vault = window.vault()
+    vault = window.accounts.vault()
     main = fake_login(vault, 1)
     main.save_battle_tag('Wanderer#7395')
     main.save_accounts(1, [{'id': 11, 'name': 'WANDERER', 'region': 'EU'}, {'id': 12, 'name': 'WoW1', 'region': 'EU'}])
     shot('01d-two-accounts-ask')
     window.settings.game_accounts = {'1': 11}
     shot('01e-two-accounts-chosen')
-    menu = window.game_account_menu()
-    menu.popup(window.game_account_button.mapToGlobal(window.game_account_button.rect().bottomLeft()))
+    menu = window.accounts.game_account_menu()
+    menu.popup(window.accounts.game_account_button.mapToGlobal(window.accounts.game_account_button.rect().bottomLeft()))
     application.processEvents()
     menu.grab().save(str(output / '01f-account-menu.png'))
     menu.close()
@@ -176,12 +176,12 @@ def main(output: Path) -> None:
     window.phases['wow'] = 'Running'
     shot('07-running')
     window.phases.clear()
-    signed_in = window.signed_in
-    window.signed_in = lambda: False
+    signed_in = window.accounts.signed_in
+    window.accounts.signed_in = lambda: False
     window.notify('Battle.net did not accept the saved sign-in.', 'error', client='wow')
     shot('08-error-banner')
     window.clear_notice('wow')
-    window.signed_in = signed_in
+    window.accounts.signed_in = signed_in
     # A start that failed while another client was selected shows in the list.
     window.launch_failed.add('wowf')
     window.notify('Forever did not start. Check its runtime and try again.', 'error', client='wowf')
@@ -237,11 +237,11 @@ def main(output: Path) -> None:
                                                'so it was left as it is.')
     shot('10l-settings-sign-in-start-refused', reveal=window.settings_page.sign_in_note)
     window.settings_page.show_start_at_sign_in(False)
-    window.self_release = ui.selfupdate.Release('0.2.0', ui.selfupdate.PAGES, 'Scuffle.exe', 'u', 1, 's')
+    window.self_update.release = ui.selfupdate.Release('0.2.0', ui.selfupdate.PAGES, 'Scuffle.exe', 'u', 1, 's')
     shot('10m-settings-scuffle-update', reveal=window.settings_page.self_update_row)
-    window.self_state, window.self_done = 'downloading', (42, 100)
+    window.self_update.state, window.self_update.done = 'downloading', (42, 100)
     shot('10n-settings-scuffle-update-downloading', reveal=window.settings_page.self_update_row)
-    window.self_release, window.self_state = None, ''
+    window.self_update.release, window.self_update.state = None, ''
     window.downloads.jobs.clear() if window.downloads else None
     window.settings.extra_clients = ['wow_classic_era_ptr']
     window.populate()
@@ -276,28 +276,28 @@ def main(output: Path) -> None:
     tray_menu(window, application, output)
     from scuffle.ui import pages
     pages.sign_in.open_browser = lambda url: None
-    window.signed_in = lambda: False             # the sign-in page only appears without a session
+    window.accounts.signed_in = lambda: False             # the sign-in page only appears without a session
     # Scuffle's own sign-in window. A stand-in page, so no state reaches Battle.net or shows its artwork.
     stand_in = ('data:text/html,<body style="margin:0;background:%23101826;color:%23c8d2e4;font:16px sans-serif;'
                 'display:flex;align-items:center;justify-content:center;height:100vh">'
                 'Battle.net%27s sign-in page appears here.</body>')
-    window.on_sign_in_requested(stand_in)
+    window.accounts.on_sign_in_requested(stand_in)
     wait(1.5)                                    # the browser engine draws a moment after the page loads
     shot('11-sign-in')
     # The user's own browser, which they can choose on the page.
     window.sign_in_page.switch_button.click()
     window.sign_in_page.url = 'https://eu.account.battle.net/login/?externalChallenge=login&app=wow'
     shot('11a-sign-in-own-browser')
-    window.on_sign_in_finished(None)
+    window.accounts.on_sign_in_finished(None)
     # Adding a second account while the browser is still signed in to the first one.
-    window._signing_in = True
-    vault = window.vault()
+    window.accounts.signing_in = True
+    vault = window.accounts.vault()
     fake_login(vault, 314159265).save_battle_tag('Wanderer#7395')
-    window.on_sign_in_requested('https://eu.account.battle.net/login/?externalChallenge=login&app=wow')
+    window.accounts.on_sign_in_requested('https://eu.account.battle.net/login/?externalChallenge=login&app=wow')
     window.sign_in_page.take('http://localhost:0/?ST=EU-0123abcd-314159265&flowTrackingId=', explicit=True)
     shot('11b-add-account-same-account')
-    window.on_sign_in_finished(None)
-    window._signing_in = False
+    window.accounts.on_sign_in_finished(None)
+    window.accounts.signing_in = False
     # Closed before Python exits, so the window ends its timers and its sign-in before the widgets go.
     window.close()
     print(f'Wrote {len(list(output.glob("*.png")))} screenshots to {output}')
@@ -404,8 +404,8 @@ def fake_login(vault, owner: int):
 
 def battle_net_menu(window, application, path: Path) -> None:
     window.refresh()
-    menu = window.account_menu()
-    menu.popup(window.account_button.mapToGlobal(window.account_button.rect().bottomLeft()))
+    menu = window.accounts.menu()
+    menu.popup(window.accounts.button.mapToGlobal(window.accounts.button.rect().bottomLeft()))
     application.processEvents()
     menu.grab().save(str(path))
     menu.close()
@@ -447,13 +447,13 @@ def import_states(window, shot, application) -> None:
     menu.grab().save(str(window.screens_output / '30-import-menu.png'))
     menu.close()
     imports.default_places = lambda: []
-    window.open_import()
-    window._import_searching = True
+    window.import_flow.open()
+    window.import_flow.searching = True
     window.import_page.set_status('Looking in Wine prefixes, Steam, Lutris, ~/Games and mounted drives…')
-    window._import_search += 1          # the empty search's answer must not end this state
+    window.import_flow.search += 1          # the empty search's answer must not end this state
     shot('30a-import-searching')
     imports.default_places = lambda: places
-    window.open_import()
+    window.import_flow.open()
     settle()
     shot('30b-import-found')
     window.import_page.boxes['wowt'].setChecked(True)
@@ -461,21 +461,21 @@ def import_states(window, shot, application) -> None:
     window.import_page.copy.setChecked(False)
     shot('30d-import-without-settings')
     imports.default_places = lambda: []
-    window.open_import()
+    window.import_flow.open()
     settle()
     shot('30e-import-nothing-found')
-    window.choose_import_folder()
+    window.import_flow.choose_folder()
     settle(1.5)
     shot('30f-import-folder-picker')
-    window.on_import_folder_chosen(str(home))
+    window.import_flow.on_folder_chosen(str(home))
     settle()
     shot('30g-import-chosen-folder-empty')
-    window.on_import_searched(window._import_search, False)
-    window._import_searching = True
-    window.on_import_searched(window._import_search, False)
+    window.import_flow.on_searched(window.import_flow.search, False)
+    window.import_flow.searching = True
+    window.import_flow.on_searched(window.import_flow.search, False)
     shot('30h-import-search-stopped')
     imports.default_places = original
-    window.close_import()
+    window.import_flow.close()
     if window.downloads:
         job = Job('wow_classic_era', 'install', status=RUNNING, stage='seeding', done_bytes=9_800_000_000,
                   total_bytes=24_600_000_000, speed=0, seed_from=str(home / 'run/media/Games SSD/World of Warcraft'))
@@ -547,7 +547,7 @@ def tray_menu(window, application, output: Path) -> None:
                                        'folder': '_classic_'} if c == 'wow_classic' else state(c))
     window.phases['wow_classic'] = 'Running'
     window.refresh()
-    menu = window.tray.menu
+    menu = window.background.tray.menu
     menu.popup(window.mapToGlobal(QPoint(40, 40)))
     for _ in range(3):
         application.processEvents()
@@ -568,7 +568,7 @@ def move_states(window, shot, application) -> None:
     window.open_settings()
     shot('14b-settings-move-refused', lambda: window.settings_page.move_button.setFocus())
     window.phases.clear()
-    window.open_move_picker()
+    window.move_flow.open_picker()
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         application.processEvents()

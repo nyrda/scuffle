@@ -16,8 +16,12 @@ Read `DESIGN.md` before changing behaviour. `README.md` is the user's guide, and
 - `src/scuffle/ngdp/`: Blizzard's CDN formats and the shared object store
 - `src/scuffle/auth/`: the Battle.net sign-in and the per-account session vault
 - `src/scuffle/runtime/`: Proton, the Wine bridge and the Windows runtime
-- `src/scuffle/ui/`: the window. `style.py` holds the colours, the stylesheet
-  and the code-drawn tiles. `websignin.py` is the sign-in window's browser
+- `src/scuffle/ui/`: the window. `app.py` holds `MainWindow`, which turns state
+  into what the pages show. A feature with state of its own is a part beside
+  it: `accounts.py`, `import_flow.py`, `move_flow.py`, `self_update.py`,
+  `start_requests.py` and `background.py` (the tray). `pages/` has one module
+  for each page. `style.py` holds the colours, the stylesheet and the
+  code-drawn tiles. `websignin.py` is the sign-in window's browser
 - `bridge/`: the C helper that runs inside the Wine prefix
 - `packaging/`: the AppImage (`appimage/`) and the Windows package (`windows/`)
 - `tools/`: `screens.py` renders every window state. The `check_*_mutations.py`
