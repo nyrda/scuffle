@@ -473,8 +473,8 @@ and run to completion.
 ### The interface
 
 `ui/app.py` holds `MainWindow`. It owns the state that every page reads, such
-as the launch phases, the waiting updates and the messages, and its `refresh`
-turns that state into what the list, the pages and the download bar show.
+as the launch phases and the messages, and its `refresh` turns that state into
+what the list, the pages and the download bar show.
 
 A feature with state of its own is a part beside the window. A part is a
 `Part` from `ui/bus.py`. It holds the window and reaches everything else
@@ -483,6 +483,9 @@ through it.
 | Part | Holds |
 | --- | --- |
 | `accounts` | the account controls in the sidebar and a sign-in under way |
+| `games` | which games run, whoever started them, and the ones asked to close |
+| `updates` | which clients are behind, and the check that finds out |
+| `catalog_refresh` | what the last check of the client catalog said |
 | `import_flow` | the search for installations to import |
 | `move_flow` | the offer and the outcome of moving the installation folder |
 | `self_update` | the newer Scuffle release and how far its update is |

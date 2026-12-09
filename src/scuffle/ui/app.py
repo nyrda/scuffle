@@ -17,7 +17,7 @@ from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QMainWindow, QPushButton,
                                QStackedWidget, QStyleFactory, QVBoxLayout, QWidget)
 
-from .. import battlenet, catalog, diagnostics, discovery, events, instance, selfupdate, shortcuts, steam, system
+from .. import catalog, diagnostics, events, instance, selfupdate, shortcuts, steam, system
 from ..downloads import DONE, FAILED, PAUSED, QUEUED, RUNNING, DownloadManager, Job, MoveTask
 from ..launch import Launcher
 from ..library import Library, LibraryError, update_available
@@ -26,7 +26,9 @@ from ..settings import LOCALE_NAMES, MEGABYTE, REGIONS, Settings, cache_dir
 from .accounts import Accounts
 from .background import Background
 from .bus import Bus, post
+from .catalog_refresh import CatalogRefresh
 from .client_options import ClientOptionsPage, summary as options_summary
+from .games import Games
 from .import_flow import ImportFlow
 from .move_flow import MoveFlow, recover as recover_move
 from .notifications import Notifier
@@ -34,10 +36,10 @@ from .pages import ClientPage, FolderPage, ImportPage, MovePage, QueuePage, Sett
 from .self_update import SelfUpdate
 from .start_requests import StartRequests
 from .style import SPACING, capsule_image, dark_palette, make_images, png, size_text, stylesheet, tile_image
+from .updates import Updates
 from .widgets import ClientList, DownloadBar, fixed, label, progress_variants
 
 
-CLOSE_GRACE = 20      # seconds a game gets to quit before Force quit is suggested
 CHECK_INTERVAL = 30 * 60      # seconds between update checks
 
 
@@ -99,10 +101,9 @@ class MainWindow(QMainWindow):
         self.move_flow = MoveFlow(self)
         self.accounts = Accounts(self)
         self.start_requests = StartRequests(self)
-        # The last lists from the version service and Battle.net, so the window starts without waiting.
-        discovery.restore(cache_dir(), self.settings.region)
-        self.catalog_state = 'ready' if catalog.checked() else 'checking'
-        self._catalog_region = self.settings.region
+        self.games = Games(self)
+        self.updates = Updates(self)
+        self.catalog_refresh = CatalogRefresh(self)
         self.open_library()
         self.build()
         self.background = Background(self)
@@ -114,8 +115,8 @@ class MainWindow(QMainWindow):
 
         self.populate()
         self.refresh()
-        self.check_updates()
-        self.discover()
+        self.updates.check()
+        self.catalog_refresh.discover()
         self.measure_storage()
         self.collect_startup_notices()
         self.client_page.banner.dismissed.connect(self.next_startup_notice)
@@ -124,17 +125,7 @@ class MainWindow(QMainWindow):
 
     def init_state(self) -> None:
         self.library = self.downloads = None
-        self.updates: dict[str, bool] = {}
-        self.checking_updates = False           # an update check is under way
-        self._update_key = None
-        self._discovering: set[str] = set()     # regions being checked
         self.phases: dict[str, str] = {}      # client -> Checking for updates, Signing in, Starting, Logging in, Running
-        self.closing: dict[str, float] = {}   # client -> when it was asked to close
-        self.forced: set[str] = set()         # clients force quit since they started
-        self._running: set[str] = set()       # clients whose game runs, whoever started it
-        self._running_at = float('-inf')
-        self._scanning = False
-        self._shift_held = False              # Shift turns Close game into Force quit while it is held
         self._runs: dict[str, tuple] = {}     # client -> its job and the status it last reported
         self._runs_lock = threading.Lock()
         self.storage: dict = {}
@@ -150,15 +141,11 @@ class MainWindow(QMainWindow):
         bus.job_changed.connect(self.on_job)
         bus.download_finished.connect(self.on_download_finished, Qt.ConnectionType.QueuedConnection)
         bus.game_exited.connect(self.on_game_exited)
-        bus.updates_checked.connect(self.on_updates)
         bus.game_started.connect(self.on_game_started)
         bus.launch_phase.connect(self.on_phase)
         bus.task_finished.connect(self.on_task_finished)
         bus.update_needed.connect(self.on_update_needed)
         bus.storage_ready.connect(self.on_storage)
-        bus.catalog_checked.connect(self.on_catalog)
-        bus.game_closed.connect(self.on_game_closed)
-        bus.running_scanned.connect(self.on_running_scanned)
         bus.diagnostics_ready.connect(self.on_diagnostics)
 
     def collect_startup_notices(self) -> None:
@@ -184,10 +171,8 @@ class MainWindow(QMainWindow):
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._tick)
         self.refresh_timer.start(1000)
-        self.shift_timer = QTimer(self)
-        self.shift_timer.timeout.connect(self.watch_shift)
-        self.update_timer.timeout.connect(self.check_updates)
-        self.update_timer.timeout.connect(self.discover)
+        self.update_timer.timeout.connect(self.updates.check)
+        self.update_timer.timeout.connect(self.catalog_refresh.discover)
         self.update_timer.timeout.connect(self.self_update.check)
         self.self_update.check()
         self.self_update.show()
@@ -205,7 +190,7 @@ class MainWindow(QMainWindow):
         """Whether the window is hidden in the tray with nothing active that needs 1-second updates."""
         if not self.background.in_tray:
             return False
-        if self.phases or self._running or self.closing or self.start_requests.waiters \
+        if self.phases or self.games.seen or self.games.closing or self.start_requests.waiters \
                 or self.self_update.state in {'waiting', 'downloading'}:
             return False
         if self.downloads and (bool(self.downloads.moving and self.downloads.moving.active)
@@ -226,6 +211,15 @@ class MainWindow(QMainWindow):
             self.background.refresh()
             self.sync_timer()
             return
+        self.refresh()
+
+    def check_now(self):
+        """Check at once, from the tray. The next regular check is a full interval later."""
+        if self.updates.checking:
+            return
+        self.update_timer.start(CHECK_INTERVAL * 1000)
+        self.updates.check()
+        self.catalog_refresh.discover()
         self.refresh()
 
     def on_game_started(self, code: str, started: int) -> None:
@@ -332,10 +326,10 @@ class MainWindow(QMainWindow):
         page.uninstall_clicked.connect(self.open_uninstall)
         page.launcher_clicked.connect(self.toggle_launcher)
         page.steam_clicked.connect(self.toggle_steam)
-        page.auto_update_clicked.connect(self.toggle_auto_update)
-        page.always_update_clicked.connect(lambda: self.selected() and self.always_update(self.selected()))
+        page.auto_update_clicked.connect(self.updates.toggle_automatic)
+        page.always_update_clicked.connect(lambda: self.selected() and self.updates.update_always(self.selected()))
         page.more.menu().aboutToShow.connect(self.update_shortcut_actions)
-        page.more.menu().aboutToShow.connect(self.update_auto_action)
+        page.more.menu().aboutToShow.connect(self.updates.show_menu_action)
         page.import_clicked.connect(self.import_flow.open)
         page.launch_options_clicked.connect(self.open_launch_options)
         page.show_clients_clicked.connect(lambda: self.open_settings('clients'))
@@ -357,7 +351,7 @@ class MainWindow(QMainWindow):
         page.self_update_clicked.connect(self.self_update.start)
         page.self_update_notes_clicked.connect(self.self_update.open_notes)
         page.self_update_skipped.connect(self.self_update.skip)
-        page.recheck_catalog.connect(lambda: self.discover(force=True))
+        page.recheck_catalog.connect(lambda: self.catalog_refresh.discover(force=True))
         page.closed.connect(self.show_client_page)
         page.choose_folder.connect(self.open_folder_picker)
         page.copy_diagnostics.connect(self.collect_diagnostics)
@@ -434,47 +428,6 @@ class MainWindow(QMainWindow):
     def launcher(self) -> Launcher:
         return Launcher(self.settings, self.library)
 
-    def running_now(self) -> set[str]:
-        """Clients whose game runs, including one Scuffle did not start.
-
-        Reading every process takes tens of milliseconds, so a worker refreshes this at most
-        every 2 s and the window shows the last result. Actions that need certainty check again.
-        """
-        if self.library and not self._scanning and time.monotonic() - self._running_at >= 2:
-            self._scanning = True
-            library = self.library
-
-            def work():
-                try:
-                    found = self.scan_running(library)
-                except Exception:   # a vanished folder or process; the next scan tries again
-                    found = None
-                post(self.bus.running_scanned, library, found)
-            threading.Thread(target=work, name='scuffle-running', daemon=True).start()
-        return self._running if self.library else set()
-
-    @staticmethod
-    def scan_running(library) -> set[str]:
-        return set(library.running_games())
-
-    def saw_running(self, code: str) -> None:
-        """A game known to run before the next scan finds it."""
-        self._running = self._running | {code}
-
-    def on_running_scanned(self, library, found) -> None:
-        self._scanning = False
-        self._running_at = time.monotonic()
-        if library is self.library and found is not None and found != self._running:
-            self._running = found
-            self.refresh()
-        if library is self.library and found is not None:
-            # Every scan, so an update that found a game itself is released once the scan finds none.
-            self.sync_game_downloads()
-
-    def game_running(self, code: str) -> bool:
-        """Running and past its start, so it can be closed."""
-        return self.phases.get(code) == 'Running' or (code not in self.phases and code in self.running_now())
-
     def plays_past_update(self, code: str) -> bool:
         """Whether Play starts the installed build ahead of the client's automatic update.
 
@@ -489,9 +442,9 @@ class MainWindow(QMainWindow):
     def status(self, code: str) -> tuple[str, str]:
         """The short status of a client and its tone for the chip."""
         job = self.downloads.job(code) if self.downloads else None
-        if self.game_running(code):
+        if self.games.is_running(code):
             # A running game outweighs a file check beside it.
-            return ('Closing' if code in self.closing else 'Running'), 'active'
+            return ('Closing' if code in self.games.closing else 'Running'), 'active'
         if code in self.launch_failed and code not in self.phases and code in self.messages:
             return 'Did not start', 'danger'
         if code in self.phases and job and job.automatic:
@@ -517,7 +470,7 @@ class MainWindow(QMainWindow):
         state = self.library.state(code) if self.library else None
         if not state:
             return 'Not installed', ''
-        if self.updates.get(code):
+        if self.updates.behind.get(code):
             return 'Update available', 'attention'
         return 'Ready', 'good'
 
@@ -545,8 +498,8 @@ class MainWindow(QMainWindow):
                 facts.append(('Region', region))
             if state.get('locale', self.settings.locale) != self.settings.locale:
                 facts.append(('Language', language))
-            if isinstance(self.updates.get(code), str):
-                facts.append(('New version', self.updates[code]))
+            if isinstance(self.updates.behind.get(code), str):
+                facts.append(('New version', self.updates.behind[code]))
             options = self.settings.client_launch.get(code)
             if options and options.active():
                 facts.append(('Launch options', options_summary(options)))
@@ -568,7 +521,7 @@ class MainWindow(QMainWindow):
 
     def refresh(self):
         self.start_requests.settle()
-        self.running_now()          # also with no client listed, since automatic updates wait for any game
+        self.games.running_now()          # also with no client listed, since automatic updates wait for any game
         for code, row in self.client_list.rows.items():
             text, _ = self.status(code)
             state = self.library.state(code) if self.library else None
@@ -608,7 +561,7 @@ class MainWindow(QMainWindow):
                 QWidget.setTabOrder(first, second)
 
     def situation(self, code: str) -> Situation:
-        running = self.game_running(code)
+        running = self.games.is_running(code)
         return Situation(
             code=code, state=self.library.state(code) if self.library else None,
             job=self.downloads.job(code) if self.downloads else None,
@@ -629,7 +582,7 @@ class MainWindow(QMainWindow):
         self.client_page.show_client(
             client, status=status, tone_name=tone_name, primary=primary,
             primary_enabled=bool(self.library) and not now.removing and primary != 'Queued'
-                            and ((now.force or code not in self.closing) if now.running
+                            and ((now.force or code not in self.games.closing) if now.running
                                  else not launching and not now.moving),
             primary_tip=self.primary_tip(code),
             installed=bool(now.state),
@@ -642,7 +595,7 @@ class MainWindow(QMainWindow):
             modes=[(m.id, m.label) for m in client.modes], mode=self.settings.modes.get(code),
             facts=self.facts(code), hint=self.client_hint(now), hideable=code not in self.kept_split()[1],
             # The notification's second choice, for a desktop whose notifications have no buttons.
-            offer_always=primary == 'Update' and self.offers_automatic(code))
+            offer_always=primary == 'Update' and self.updates.offers_automatic(code))
         self.lock_menu_actions(now)
         # Pause is a secondary action. Only starting something gets the accent color.
         self.mark_secondary(primary in {'Pause', 'Queued'} or launching or now.running)
@@ -655,7 +608,7 @@ class MainWindow(QMainWindow):
             return 'Uninstalling…'
         if now.running:
             # Before a failed update's retry, since the running game is what failed it.
-            return 'Force quit' if now.force else 'Closing…' if code in self.closing else 'Close game'
+            return 'Force quit' if now.force else 'Closing…' if code in self.games.closing else 'Close game'
         if now.failed and job.kind == 'verify':
             # A failed check is fixed by repairing, not by checking again.
             return 'Repair'
@@ -672,7 +625,7 @@ class MainWindow(QMainWindow):
             return 'Running' if phase == 'Running' else phase.split(' for ')[0].split(' · ')[0] + '…'
         if not now.state:
             return 'Install'
-        if self.updates.get(code) and not now.playable:
+        if self.updates.behind.get(code) and not now.playable:
             return 'Update'
         # Play signs in first when there is no session, so the button says so.
         return 'Play' if self.accounts.signed_in() else 'Sign in and play'
@@ -755,9 +708,9 @@ class MainWindow(QMainWindow):
     def primary_tip(self, code: str) -> str:
         if not self.library:
             return 'Choose an installation folder in Settings first.'
-        if self.moving() and not self.game_running(code):
+        if self.moving() and not self.games.is_running(code):
             return 'Scuffle is moving the installation folder. Games and downloads start once it is done.'
-        if self.game_running(code):
+        if self.games.is_running(code):
             return ('Closes the game as its window\'s close button does. Hold Shift to force quit, '
                     'which ends it at once, as when it hangs.')
         job = self.downloads.job(code) if self.downloads else None
@@ -917,7 +870,7 @@ class MainWindow(QMainWindow):
             self.settings_button.setChecked(False)
             return
         self.settings_page.set_clients(self.offered())
-        self.settings_page.show_catalog_state(self.catalog_state, self.catalog_checked_at())
+        self.settings_page.show_catalog_state(self.catalog_refresh.state, self.catalog_refresh.checked_at())
         self.settings_page.set_tray_available(self.background.tray.available())
         self.settings_page.load(self.settings, *self.kept_split())
         self.settings_page.show_start_at_sign_in(shortcuts.starts_at_sign_in())
@@ -992,10 +945,10 @@ class MainWindow(QMainWindow):
     def primary_action(self):
         code = self.selected()
         job = self.downloads.job(code)
-        if self.game_running(code):
+        if self.games.is_running(code):
             # The click's own modifiers. By the time the click is handled, Shift can be up again,
             # as with a quick Shift+click, and asking the keyboard then says no Shift.
-            self.close_game(code, force=bool(QApplication.keyboardModifiers() & Qt.ShiftModifier))
+            self.games.close(code, force=bool(QApplication.keyboardModifiers() & Qt.ShiftModifier))
             return
         if self.moving():
             return              # the button is disabled meanwhile, but a click can be on its way
@@ -1018,82 +971,10 @@ class MainWindow(QMainWindow):
         """What the main button of an installed, idle client does: update it first, or play."""
         if self.plays_past_update(code):
             self.play(code)
-        elif self.updates.get(code):
+        elif self.updates.behind.get(code):
             self.downloads.enqueue(code, 'update')
         else:
             self.play(code)
-
-    # Closing a game
-
-    def close_game(self, code: str, *, force: bool = False) -> None:
-        events.log.info('closing %s%s, as the user asked', code, ' by force' if force else '')
-        executable, processes = self.library.executable(code), self.library.game_processes(code)
-        if force:
-            self.forced.add(code)       # its exit is not a crash
-        else:
-            # The grace time counts from the click, however long the request itself takes.
-            asked = self.closing[code] = time.monotonic()
-            QTimer.singleShot(CLOSE_GRACE * 1000, self, lambda: self.close_overdue(code, asked))
-        self.refresh()
-
-        def work():
-            try:
-                result = self.launcher().runtime.close(executable, processes, force=force)
-            except Exception as error:  # shown in the banner
-                result = str(error) or 'The game could not be closed.'
-            post(self.bus.game_closed, code, result, force)
-
-        threading.Thread(target=work, name='scuffle-close', daemon=True).start()
-
-    def on_game_closed(self, code: str, result: str, force: bool) -> None:
-        from ..runtime.game import ASKED, NO_WINDOW, NOT_RUNNING
-        label = catalog.get(code).label
-        if result != ASKED or force:
-            self.closing.pop(code, None)   # an asked game quits in its own time, watched by close_overdue
-        if result == NO_WINDOW and not force:
-            # Nothing is left to ask. A game hangs like this after it quit and saved its settings,
-            # so ending it is the close the user asked for.
-            events.log.info('%s has no window to close', code)
-            self.close_game(code, force=True)
-            return
-        if result == NO_WINDOW:
-            self.notify(f'{label} could not be ended.', 'error', client=code)
-        elif result not in (ASKED, NOT_RUNNING):
-            self.notify(result, 'error', client=code)
-        self._running_at = float('-inf')
-        self.refresh()
-
-    def close_overdue(self, code: str, asked: float) -> None:
-        if self.closing.get(code) != asked:
-            return
-        self.closing.pop(code, None)
-        self._running_at = float('-inf')
-        if self.game_running(code):
-            self.notify(f'{catalog.get(code).label} has not closed. Hold Shift and press Force quit to end it.',
-                        'error', client=code)
-        self.refresh()
-
-    def watch_shift(self):
-        """Shift turns Close game into Force quit at once, wherever the focus is.
-
-        Asked a few times a second while the window shows. A filter on every event of the
-        application would also see the sign-in window's browser engine, whose objects Python
-        cannot hold, and that ends the process.
-        """
-        held = bool(QApplication.queryKeyboardModifiers() & Qt.ShiftModifier)
-        if held != self._shift_held:
-            self._shift_held = held
-            code = self.selected()
-            if code and self.game_running(code):
-                self.refresh_client(code)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.shift_timer.start(120)
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        self.shift_timer.stop()
 
     # Client actions
 
@@ -1147,7 +1028,7 @@ class MainWindow(QMainWindow):
         job = self.downloads.job(code) if self.downloads else None
         if job and job.status != DONE:
             return 'Finish or remove this client\'s job before uninstalling.'
-        if code in self.running_now():
+        if code in self.games.running_now():
             return 'Close the client before uninstalling.'    # the uninstall checks again before it deletes
         if self.library.pending(code) is not None:
             return 'Finish the unfinished update before uninstalling.'
@@ -1184,7 +1065,7 @@ class MainWindow(QMainWindow):
         mode = mode or self.settings.modes.get(code) or (client.modes[0].id if client.modes else None)
         self.clear_notice()
         self.launch_failed.discard(code)
-        self.forced.discard(code)       # a Force quit of an earlier game says nothing about this one
+        self.games.forced.discard(code)       # a Force quit of an earlier game says nothing about this one
         # Play ahead of an automatic update starts the installed build without asking for a newer one.
         past = self.plays_past_update(code)
         self.phases[code] = 'Starting' if past else 'Checking for updates'
@@ -1241,13 +1122,11 @@ class MainWindow(QMainWindow):
             self.downloads.set_game_running(self.settings.pause_while_playing and
                                             'Running' in self.phases.values())
             # A game Scuffle starts holds automatic updates from its first phase, before it runs.
-            self.downloads.set_playing(bool(self.phases) or bool(self._running))
+            self.downloads.set_playing(bool(self.phases) or bool(self.games.seen))
 
     def on_task_finished(self, code: str, message: str):
         self.phases.pop(code, None)
-        self.closing.pop(code, None)
-        self.forced.discard(code)
-        self._running_at = float('-inf')        # the game is gone, so the list should not wait to say so
+        self.games.ended(code)
         self.sync_game_downloads()
         if not code:
             self.accounts.signing_in = False
@@ -1277,7 +1156,7 @@ class MainWindow(QMainWindow):
             self.play(code, mode)
             return
         self.sync_game_downloads()
-        self.updates[code] = True
+        self.updates.behind[code] = True
         job = self.downloads.enqueue(code, 'update')
         where = 'It starts after the current download.' if job.status == QUEUED and self.downloads.busy() \
             else 'The update is running now.'
@@ -1390,7 +1269,7 @@ class MainWindow(QMainWindow):
         # take it out again.
         self.populate()
         if job.status == DONE and job.kind in {'install', 'update', 'uninstall'}:
-            self.updates[job.client] = False
+            self.updates.behind[job.client] = False
             self.measure_storage()
         if job.status == DONE and job.kind == 'uninstall':
             message = f'{catalog.get(job.client).label} uninstalled.'
@@ -1426,204 +1305,11 @@ class MainWindow(QMainWindow):
             text += f" {result['failed']} could not be copied: {result['error']}"
         return text
 
-    # Updates
-
-    def check_updates(self):
-        self._update_key = (self.settings.root, self.settings.region, self.settings.locale)
-        if not self.library:
-            return
-        library = self.library
-        self.checking_updates = True
-
-        def work():
-            found, current = {}, []
-            for code in library.installed():
-                try:
-                    cdn = CDNClient(cache_dir(), library.state(code)['region'], code)
-                    if update_available(library, code, cdn):
-                        found[code] = cdn.version['VersionsName']
-                    else:
-                        found[code] = False
-                        current.append((code, cdn))
-                except Exception:
-                    continue
-            post(self.bus.updates_checked, found)
-            # After the answer, so its network requests never hold it back.
-            for code, cdn in current:
-                self.refresh_published(library, code, cdn)
-
-        threading.Thread(target=work, name='scuffle-updates', daemon=True).start()
-
-    def refresh_published(self, library: Library, code: str, cdn: CDNClient) -> None:
-        """Record a new CDN configuration of the installed build, which is no update. On a worker thread.
-
-        It never stands in the way: a failure or a busy queue leaves it to the next check. A check
-        of a folder the window has left since records nothing.
-        """
-        downloads = self.downloads
-        if not downloads or downloads.library is not library or self.library is not library:
-            return
-        try:
-            if downloads.refresh_published(code, cdn):
-                events.log.info('%s: recorded the CDN configuration now published for its build', code)
-        except Exception as error:     # a network or folder problem, which the next check meets again
-            events.log.info('%s: the CDN configuration was not recorded: %s', code, type(error).__name__)
-
-    def on_updates(self, found: dict):
-        self.checking_updates = False
-        self.updates.update(found)
-        # First, so a client that updates by itself is not announced as waiting for the user.
-        self.update_automatically()
-        self.announce_updates(found)
-        self.refresh()
-
-    def check_now(self):
-        """Check at once, from the tray. The next regular check is a full interval later."""
-        if self.checking_updates:
-            return
-        self.update_timer.start(CHECK_INTERVAL * 1000)
-        self.check_updates()
-        self.discover()
-        self.refresh()
-
-    def update_auto_action(self) -> None:
-        """The client's own choice about automatic updates, as the menu opens.
-
-        A live client follows the switch in Settings, so it offers only its exception while the
-        switch is on. A test or other client is turned on by itself.
-        """
-        code = self.selected()
-        action = self.client_page.auto_action
-        installed = bool(code and self.library and self.library.state(code))
-        action.setVisible(installed and (catalog.get(code).optional or self.settings.auto_update))
-        if installed:
-            action.setText("Don't update automatically" if self.settings.updates_automatically(code)
-                           else 'Update automatically')
-
-    def toggle_auto_update(self) -> None:
-        code = self.selected()
-        if not code:
-            return
-        on = not self.settings.updates_automatically(code)
-        self.settings.set_updates_automatically(code, on)
-        self.settings.save()
-        label = catalog.get(code).label
-        if on:
-            self.update_automatically()
-            self.notify(f'{label} updates automatically, once every game in the installation folder has closed.',
-                        'info', client=code)
-        else:
-            self.stop_automatic_updates()
-            self.notify(f'{label} no longer updates automatically. Its updates wait for you.', 'info', client=code)
-        self.refresh()
-
-    def update_automatically(self):
-        """Queue an update for each client that is behind. The queue checks the user's consent,
-        any job the client has and a recent failure of the same update."""
-        if not self.downloads:
-            return
-        for code, behind in list(self.updates.items()):
-            if not behind or not self.library.state(code):
-                continue
-            # True is a start's own check, which names no version.
-            version = behind if isinstance(behind, str) else ''
-            previous = self.downloads.job(code)
-            if self.downloads.enqueue_automatic(code, version) and previous and previous.status == FAILED:
-                self.messages.pop(code, None)       # the failure's message, now that it is tried again
-
-    def stop_automatic_updates(self):
-        """Updates queued by consent the user has withdrawn wait for the user, paused."""
-        for job in list(self.downloads.jobs if self.downloads else []):
-            if job.automatic and job.status in {QUEUED, RUNNING, PAUSED} and \
-                    not self.settings.updates_automatically(job.client):
-                self.downloads.pause(job.client)
-
-    def offers_automatic(self, code: str) -> bool:
-        """Whether asking to always update automatically means something new for this client.
-
-        A live client the user excepted while the switch is on is not asked again.
-        """
-        if catalog.get(code).optional:
-            return code not in self.settings.auto_update_extra
-        return not self.settings.auto_update
-
-    def always_update(self, code: str):
-        """Update this client by itself from now on, the live ones all together, and start with this update."""
-        self.settings.set_updates_automatically(code, True)
-        self.settings.save()
-        if self.stack.currentWidget() is self.settings_page:
-            self.settings_page.load(self.settings, *self.kept_split())
-        self.update_automatically()
-        self.refresh()
-
-    def update_now(self, code: str):
-        """Update one client once, as its Update button does."""
-        job = self.downloads.job(code) if self.downloads else None
-        if self.library and self.library.state(code) and not self.moving() and not (job and job.status != DONE):
-            self.downloads.enqueue(code, 'update')
-            self.refresh()
-
-    def on_notification_action(self, code: str, action: str):
-        if action == 'self-update':
-            self.self_update.start()
-        elif action == 'update':
-            self.update_now(code)
-        elif action == 'always':
-            self.always_update(code)
-
-    # The catalog
-
-    def discover(self, force: bool = False):
-        """Ask the version service for the current clients, when the cached answer is old."""
-        region = self.settings.region
-        snapshot = discovery.load(cache_dir(), region)
-        if region in self._discovering or (discovery.fresh(snapshot) and not force):
-            return
-        if force:
-            self.catalog_state = 'checking'
-            self.settings_page.show_catalog_state('checking')
-        self._discovering.add(region)
-        cache = cache_dir()
-
-        def work():
-            try:
-                result = discovery.refresh(region, cache, snapshot)
-                discovery.save(cache, result)
-            except Exception:       # offline, or the service changed. The last list stays.
-                result = None
-            post(self.bus.catalog_checked, region, result)
-
-        threading.Thread(target=work, name='scuffle-catalog', daemon=True).start()
-
-    def on_catalog(self, region: str, snapshot):
-        self._discovering.discard(region)
-        if region != self.settings.region:
-            self.discover()         # the region changed while this one was checked
-            return
-        if snapshot:
-            table = battlenet.current(cache_dir())
-            catalog.apply(snapshot['products'], table['installs'], table.get('dropped'))
-        # A failed check with an earlier answer shows that answer, and says it is old.
-        self.catalog_state = ('ready' if snapshot else 'stale') if catalog.checked() else 'offline'
-        self.show_catalog()
-
-    def catalog_checked_at(self) -> int:
-        snapshot = discovery.load(cache_dir(), self.settings.region)
-        return snapshot['checked_at'] if snapshot else 0
-
-    def show_catalog(self):
-        self.settings_page.set_clients(self.offered())
-        self.settings_page.show_catalog_state(self.catalog_state, self.catalog_checked_at())
-        self.populate()
-        self.refresh()
-
     # Settings and diagnostics
 
     def on_settings_saved(self):
         self.sync_game_downloads()
-        # The switch for automatic updates may have changed either way.
-        self.stop_automatic_updates()
-        self.update_automatically()
+        self.updates.follow_settings()
         if self.downloads:
             self.downloads.set_bandwidth_limit(self.settings.bandwidth_limit)
         self.download_bar.set_limit(self.settings.bandwidth_limit // MEGABYTE)
@@ -1636,22 +1322,13 @@ class MainWindow(QMainWindow):
             if current and current[0] == 'Choose an installation folder before installing a client.':
                 self.clear_notice('')
                 self.next_startup_notice()
-        if self.settings.region != self._catalog_region:
-            # Versions differ by region. The cached list for it shows until it is checked.
-            self._catalog_region = self.settings.region
-            discovery.restore(cache_dir(), self.settings.region)
-            self.catalog_state = 'ready' if catalog.checked() else 'checking'
-            self.discover()
-        self.show_catalog()
-        # Every typing pause saves. Only a new folder, region or language changes what is current.
-        key = (self.settings.root, self.settings.region, self.settings.locale)
-        if key != self._update_key:
-            self.check_updates()
+        self.catalog_refresh.follow_region()
+        self.updates.check_if_changed()
 
     def collect_diagnostics(self):
         """Build the report on a worker, since it asks umu-run for its version and reads the library."""
         # Copies, so the worker reads a fixed picture while the window and the queue carry on.
-        settings, updates = copy.deepcopy(self.settings), dict(self.updates)
+        settings, updates = copy.deepcopy(self.settings), dict(self.updates.behind)
         jobs = [replace(job) for job in self.downloads.jobs] if self.downloads else []
         library, platform = self.library, QApplication.platformName()
 
@@ -1670,6 +1347,14 @@ class MainWindow(QMainWindow):
         self.settings_page.diagnostics_copied(bool(text))
 
     # Closing and showing the window
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.games.shift_timer.start(120)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.games.shift_timer.stop()
 
     def closeEvent(self, event):
         if not self._quitting and self.settings.keep_in_tray and self.background.tray.available():
@@ -1732,6 +1417,14 @@ class MainWindow(QMainWindow):
         if code in self.client_list.rows:
             self.open_client(code)
 
+    def on_notification_action(self, code: str, action: str):
+        if action == 'self-update':
+            self.self_update.start()
+        elif action == 'update':
+            self.updates.update_now(code)
+        elif action == 'always':
+            self.updates.update_always(code)
+
     def watch_run(self, job: Job):
         """Runs on the thread that changed the job. Only a run's end counts, not a failure removed later."""
         with self._runs_lock:
@@ -1763,24 +1456,6 @@ class MainWindow(QMainWindow):
             self.tell(job.client, title, job.error or 'Try again in Scuffle.', downloads=True,
                       category='transfer.error')
 
-    def announce_updates(self, found: dict):
-        """One notification per new version of a client, also across restarts."""
-        announced = self.settings.announced_updates
-        new = {code: version for code, version in found.items()
-               if isinstance(version, str) and announced.get(code) != version}
-        for code, version in new.items():
-            job = self.downloads.job(code) if self.downloads else None
-            # An update on its way says it already, and so does one the user lets run by itself.
-            if not (job and job.status != DONE) and not self.settings.updates_automatically(code):
-                # The consent asked for where it matters. The body still opens the client.
-                actions = (('update', 'Update now'),) + \
-                    ((('always', 'Always update automatically'),) if self.offers_automatic(code) else ())
-                self.tell(code, f'Update for {catalog.get(code).label}', f'Version {version} is available.',
-                          actions=actions)
-            announced[code] = version
-        if new:
-            self.settings.save()
-
     def crash_report(self, code: str, started: float) -> bool:
         """Whether the game wrote a crash report since it started. It runs on the play thread."""
         folder = self.library.game_dir(code)
@@ -1792,7 +1467,7 @@ class MainWindow(QMainWindow):
             return False
 
     def on_game_exited(self, code: str, exit_code: int, crash_report: bool):
-        if code in self.forced or not (exit_code or crash_report):
+        if code in self.games.forced or not (exit_code or crash_report):
             return              # a force quit is not a crash, and code 0 is a game that quit itself
         detail = ('Its crash report is in the Errors folder of its game folder.' if crash_report else
                   f'It ended with signal {-exit_code}.' if exit_code < 0 else

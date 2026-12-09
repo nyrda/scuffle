@@ -73,14 +73,14 @@ class Background(Part):
                              can_pause=any(j.status in {QUEUED, RUNNING} for j in jobs),
                              can_resume=any(j.status == PAUSED for j in jobs),
                              clients=self.clients(), next_check=self.next_check_line(),
-                             can_check=not window.checking_updates, self_update=window.self_update.menu_text())
+                             can_check=not window.updates.checking, self_update=window.self_update.menu_text())
 
     def next_check_line(self) -> str:
         """When the update check runs next, for the tray. Nothing without an installed client."""
         window = self.window
         if not window.library or not window.library.installed():
             return ''
-        if window.checking_updates:
+        if window.updates.checking:
             return 'Checking for updates…'
         minutes = max(1, -(-window.update_timer.remainingTime() // 60_000))
         return f'Next check in {minutes} min'
@@ -107,11 +107,11 @@ class Background(Part):
         job = window.downloads.job(code) if window.downloads else None
         past = window.plays_past_update(code)
         if not window.library or not window.library.state(code) or (job and job.status != DONE and not past) \
-                or code in window.phases or window.game_running(code):
+                or code in window.phases or window.games.is_running(code):
             return ''
         if window.stack.currentWidget() is window.sign_in_page:
             return ''           # the window locks every other client during a sign-in too
-        return ('Update' if window.updates.get(code) and not past
+        return ('Update' if window.updates.behind.get(code) and not past
                 else 'Play' if window.accounts.signed_in() else 'Sign in and play')
 
     def clients(self) -> list[tuple[str, str, bool]]:

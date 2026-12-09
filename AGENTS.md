@@ -18,7 +18,8 @@ Read `DESIGN.md` before changing behaviour. `README.md` is the user's guide, and
 - `src/scuffle/runtime/`: Proton, the Wine bridge and the Windows runtime
 - `src/scuffle/ui/`: the window. `app.py` holds `MainWindow`, which turns state
   into what the pages show. A feature with state of its own is a part beside
-  it: `accounts.py`, `import_flow.py`, `move_flow.py`, `self_update.py`,
+  it: `accounts.py`, `games.py` (the running games), `updates.py`,
+  `catalog_refresh.py`, `import_flow.py`, `move_flow.py`, `self_update.py`,
   `start_requests.py` and `background.py` (the tray). `pages/` has one module
   for each page. `style.py` holds the colours, the stylesheet and the
   code-drawn tiles. `websignin.py` is the sign-in window's browser

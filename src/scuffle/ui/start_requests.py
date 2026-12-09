@@ -81,7 +81,7 @@ class StartRequests(Part):
         elif code in window.phases:
             pass                            # already starting, and its waiter waits for it
         elif window.library.running(code):
-            window.saw_running(code)        # before the scan sees it, so a waiter waits
+            window.games.saw(code)          # before the scan sees it, so a waiter waits
         elif not window.library.state(code):
             window.notify(f'{label} is not installed. Install it to start it from a shortcut.', 'info', client=code)
         elif job and job.status == FAILED:
@@ -94,7 +94,7 @@ class StartRequests(Part):
             window.notify(f'{label} can start once its {work.get(job.kind, "current job")} is done.', 'info', client=code)
         elif not window.library.playable(code):
             window.notify(f'{label} has an unfinished update. Resume it before playing.', 'info', client=code)
-        elif window.updates.get(code):
+        elif window.updates.behind.get(code):
             self.from_shortcut.add(code)
             window.on_update_needed(code)
         else:
@@ -108,7 +108,7 @@ class StartRequests(Part):
         for waiter in list(self.waiters):
             code, wait, finished = waiter
             started = window.phases.get(code) == 'Running'
-            if (started and not wait) or (code not in window.phases and not window.game_running(code)):
+            if (started and not wait) or (code not in window.phases and not window.games.is_running(code)):
                 self.waiters.remove(waiter)
                 finished()
         if self.leaving and window.unseen:

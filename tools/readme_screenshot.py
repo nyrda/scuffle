@@ -45,7 +45,7 @@ def main() -> None:
     screens.ui.prepare(application)
     screens.ui.selfupdate.latest = lambda: None
     window = screens.ui.MainWindow()
-    window.check_updates = lambda: None
+    window.updates.check = lambda: None
     window.free_space = lambda: 1_240_000_000_000     # the same on every machine
     screens.fake_installed(window, 'wowf')      # an installation folder in the throwaway home
     window.settings.region = 'us'

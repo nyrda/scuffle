@@ -71,7 +71,7 @@ class SelfUpdate(Part):
     def blocker(self) -> str:
         """What Scuffle must not be restarted in the middle of, as a word for the user."""
         window = self.window
-        if window.phases or window.running_now():
+        if window.phases or window.games.running_now():
             return 'game'
         if window.downloads and window.downloads.busy():
             return 'download'

@@ -71,8 +71,8 @@ def test_a_worker_that_finishes_after_the_window_is_gone_does_not_raise(qt):
     import shiboken6
     from scuffle.ui import app as ui
     bus = ui.Bus()
-    shiboken6.delete(bus)           # as when the window closed while the running-games scan ran
-    ui.post(bus.running_scanned, None, None)
+    shiboken6.delete(bus)           # as when the window closed while a worker still ran
+    ui.post(bus.storage_ready, {})
 
 
 def test_mode_buttons_are_replaced_not_added_when_switching_clients(qt):
@@ -91,14 +91,14 @@ def test_mode_buttons_are_replaced_not_added_when_switching_clients(qt):
 def window(qt, tmp_path, monkeypatch):
     """A window with empty settings, so the user's real configuration is never read or written."""
     from scuffle import discovery, settings as settings_module
-    from scuffle.ui import accounts, app as ui
+    from scuffle.ui import accounts, app as ui, catalog_refresh, updates
 
     def offline(url, *args, **kwargs):
         raise OSError('Tests never reach the version service')
     monkeypatch.setattr(discovery, 'fetch', offline)
     for name in ['config_dir', 'data_dir', 'cache_dir']:
         monkeypatch.setattr(settings_module, name, lambda name=name: tmp_path / name)
-        for module in (ui, accounts):
+        for module in (ui, accounts, catalog_refresh, updates):
             monkeypatch.setattr(module, name, lambda name=name: tmp_path / name, raising=False)
     window = ui.MainWindow()
     # As after the user chose their own browser. The tests of Scuffle's sign-in window turn this off.
@@ -186,7 +186,7 @@ def test_settings_never_scroll_sideways_at_the_minimum_size(qt, styled, window):
     from PySide6.QtWidgets import QScrollArea
     from scuffle import catalog
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
-    window.on_catalog(window.settings.region, snapshot)
+    window.catalog_refresh.on_checked(window.settings.region, snapshot)
     window.settings.show_other_clients = True
     window.open_settings()
     window.settings_page.load(window.settings, [c.code for c in catalog.clients() if c.test],
@@ -557,7 +557,7 @@ def test_ctrl_c_in_the_terminal_closes_the_window(qt, window):
 
 def installed(window, monkeypatch, codes):
     """Pretend these clients are installed, without a real installation or update check."""
-    monkeypatch.setattr(window, 'check_updates', lambda: None)
+    monkeypatch.setattr(window.updates, 'check', lambda: None)
     monkeypatch.setattr(window.library, 'installed', lambda: list(codes))
     monkeypatch.setattr(window.library, 'state', lambda code: {
         'version': '12.1.5.70575', 'region': 'eu', 'locale': 'enUS', 'folder': '_retail_'} if code in codes else None)
@@ -621,7 +621,7 @@ def test_other_public_clients_stay_collapsed_until_they_are_shown(qt, window):
     from pathlib import Path
     from scuffle import catalog
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
-    window.on_catalog(window.settings.region, snapshot)
+    window.catalog_refresh.on_checked(window.settings.region, snapshot)
     window.open_settings('clients')
     page = window.settings_page
     other = page.choices['wowlivetest']
@@ -640,7 +640,7 @@ def test_other_public_clients_stay_collapsed_until_they_are_shown(qt, window):
 
 
 def test_without_the_version_service_the_other_clients_say_so(qt, window):
-    window.on_catalog(window.settings.region, None)
+    window.catalog_refresh.on_checked(window.settings.region, None)
     window.open_settings('clients')
     page = window.settings_page
     page.show_other.setChecked(True)
@@ -678,10 +678,10 @@ def test_the_window_opens_before_the_version_service_answers_and_uses_the_answer
     import time
     from pathlib import Path
     from scuffle import catalog, discovery, settings as settings_module
-    from scuffle.ui import accounts, app as ui
+    from scuffle.ui import accounts, app as ui, catalog_refresh, updates
     for name in ['config_dir', 'data_dir', 'cache_dir']:
         monkeypatch.setattr(settings_module, name, lambda name=name: tmp_path / name)
-        for module in (ui, accounts):
+        for module in (ui, accounts, catalog_refresh, updates):
             monkeypatch.setattr(module, name, lambda name=name: tmp_path / name, raising=False)
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
     answer = threading.Event()
@@ -694,11 +694,11 @@ def test_the_window_opens_before_the_version_service_answers_and_uses_the_answer
     started = time.monotonic()
     window = ui.MainWindow()
     try:
-        assert time.monotonic() - started < 2 and window.catalog_state == 'checking'
+        assert time.monotonic() - started < 2 and window.catalog_refresh.state == 'checking'
         assert 'wowlivetest' not in window.settings_page.choices
         answer.set()
         deadline = time.monotonic() + 3
-        while window.catalog_state == 'checking' and time.monotonic() < deadline:
+        while window.catalog_refresh.state == 'checking' and time.monotonic() < deadline:
             qt.processEvents()
             time.sleep(0.01)
         assert 'wowlivetest' in window.settings_page.choices
@@ -770,12 +770,12 @@ def test_open_settings_rows_follow_a_new_build_with_the_same_clients(qt, window)
     from pathlib import Path
     from scuffle import catalog
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
-    window.on_catalog(window.settings.region, snapshot)
+    window.catalog_refresh.on_checked(window.settings.region, snapshot)
     window.open_settings('clients')
     row = window.settings_page.choices['wow_beta']
     assert row['version'].text() == '12.0.1.66220' and row['note'].text() == 'Older than live'
     snapshot['products']['wow_beta']['version'] = '12.1.9.71000'        # a new beta, the same products
-    window.on_catalog(window.settings.region, snapshot)
+    window.catalog_refresh.on_checked(window.settings.region, snapshot)
     assert row is window.settings_page.choices['wow_beta']
     assert row['version'].text() == '12.1.9.71000' and row['note'].text() == ''
     catalog.apply(None)
@@ -970,18 +970,18 @@ def test_a_failed_catalog_check_says_the_list_is_old_and_can_check_again(qt, win
     from pathlib import Path
     from scuffle import catalog, discovery
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
-    window.on_catalog(window.settings.region, snapshot)
+    window.catalog_refresh.on_checked(window.settings.region, snapshot)
     window.open_settings('clients')
     page = window.settings_page
     assert not page.catalog_row.isVisibleTo(page)
-    window.on_catalog(window.settings.region, None)          # the next check fails
+    window.catalog_refresh.on_checked(window.settings.region, None)          # the next check fails
     assert page.catalog_row.isVisibleTo(page) and 'could not be reached' in page.catalog_note.text()
     asked = []
     monkeypatch.setattr(discovery, 'fresh', lambda snapshot: True)
-    monkeypatch.setattr(window, '_discovering', set())
+    monkeypatch.setattr(window.catalog_refresh, '_discovering', set())
     monkeypatch.setattr('threading.Thread.start', lambda thread: asked.append(thread.name))
     page.catalog_retry.click()
-    assert asked == ['scuffle-catalog'] and window.catalog_state == 'checking'
+    assert asked == ['scuffle-catalog'] and window.catalog_refresh.state == 'checking'
     assert not page.catalog_row.isVisibleTo(page)
     catalog.apply(None)
 
@@ -1061,8 +1061,8 @@ def test_a_failed_check_is_named_for_what_failed(qt, window, tmp_path):
 
 def test_typing_in_settings_does_not_check_for_updates_each_time(qt, window, monkeypatch):
     calls = []
-    monkeypatch.setattr(window, 'check_updates', lambda: calls.append(1))
-    window._update_key = (window.settings.root, window.settings.region, window.settings.locale)
+    monkeypatch.setattr(window.updates, 'check', lambda: calls.append(1))
+    window.updates._key = (window.settings.root, window.settings.region, window.settings.locale)
     window.open_settings()
     page = window.settings_page
     page.limit.setValue(5)
@@ -1077,7 +1077,7 @@ def test_a_ptr_carrying_another_game_says_which_version_it_runs(qt, window):
     from scuffle import catalog
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
     snapshot['products']['wow_classic_era_ptr']['version'] = '2.5.6.70006'
-    window.on_catalog(window.settings.region, snapshot)
+    window.catalog_refresh.on_checked(window.settings.region, snapshot)
     window.open_settings('clients')
     assert window.settings_page.choices['wow_classic_era_ptr']['note'].text() == 'Runs 2.5.6'
     assert window.settings_page.choices['wow_classic_ptr']['note'].text() == ''
@@ -1378,7 +1378,7 @@ def test_a_ptr_page_says_when_it_runs_another_games_build(qt, window):
     from scuffle import catalog
     snapshot = json.loads((Path(__file__).parent / 'fixtures/catalog-us.json').read_text())
     snapshot['products']['wow_classic_era_ptr']['version'] = '2.5.6.70006'
-    window.on_catalog(window.settings.region, snapshot)
+    window.catalog_refresh.on_checked(window.settings.region, snapshot)
     window.settings.extra_clients = ['wow_classic_era_ptr']
     window.populate()
     window.client_list.select('wow_classic_era_ptr')
@@ -1423,7 +1423,7 @@ def test_uninstall_menu_is_only_available_for_idle_installed_clients(qt, window,
         window.phases['wow'] = 'Running'
     elif blocker == 'external_running':
         monkeypatch.setattr(window.library, 'running', lambda code, processes=None: code == 'wow')
-        window._running = window.scan_running(window.library)
+        window.games.seen = window.games.scan(window.library)
     elif blocker in {'queued', 'paused', 'failed'}:
         window.downloads.jobs.append(Job('wow', 'update', status=blocker))
     elif blocker == 'pending':
@@ -1613,7 +1613,6 @@ def test_a_running_game_closes_and_shift_turns_the_button_into_force_quit(qt, wi
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from scuffle.runtime.game import ASKED, NO_WINDOW
-    from scuffle.ui import app as ui
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
     window.downloads.shutdown()
@@ -1621,7 +1620,7 @@ def test_a_running_game_closes_and_shift_turns_the_button_into_force_quit(qt, wi
     # A game Scuffle did not start counts too, such as one left from an earlier window.
     monkeypatch.setattr(window.library, 'running', lambda code, processes=None: code == 'wow')
     monkeypatch.setattr(window.library, 'game_processes', lambda code: [4242])
-    window._running = window.scan_running(window.library)      # as the background scan finds it
+    window.games.seen = window.games.scan(window.library)      # as the background scan finds it
     results, calls = [NO_WINDOW, ASKED, ASKED], []
 
     def close(executable, processes, *, force=False):
@@ -1652,7 +1651,7 @@ def test_a_running_game_closes_and_shift_turns_the_button_into_force_quit(qt, wi
     while any(thread.name == 'scuffle-close' for thread in threading.enumerate()):
         qt.processEvents()
     qt.processEvents()
-    assert 'wow' in window.forced and 'wow' not in window.closing and 'window' not in page.banner.text.text()
+    assert 'wow' in window.games.forced and 'wow' not in window.games.closing and 'window' not in page.banner.text.text()
     shift['held'] = True
     window.refresh()
     assert page.primary.text() == 'Force quit' and page.primary.isEnabled()
@@ -1660,18 +1659,18 @@ def test_a_running_game_closes_and_shift_turns_the_button_into_force_quit(qt, wi
     assert calls[-1] == ([4242], True)
     shift['held'] = False
     # A quick Shift+click: by the time the click is handled the key is up again, and the click still forces.
-    window.forced.discard('wow')
+    window.games.forced.discard('wow')
     results.append(ASKED)
     window.refresh()
     click_and_wait(4, Qt.ShiftModifier)
     assert calls[-1] == ([4242], True)
-    window.closing['wow'] = time.monotonic()
+    window.games.closing['wow'] = time.monotonic()
     window.refresh()
     assert page.primary.text() == 'Closing…' and not page.primary.isEnabled()
     # A game that has not quit after the grace time gets a banner that points at Force quit.
-    monkeypatch.setattr(ui, 'CLOSE_GRACE', 0)
-    window.close_overdue('wow', window.closing['wow'])
-    assert 'wow' not in window.closing and 'Force quit' in page.banner.text.text()
+    monkeypatch.setattr('scuffle.ui.games.CLOSE_GRACE', 0)
+    window.games.close_overdue('wow', window.games.closing['wow'])
+    assert 'wow' not in window.games.closing and 'Force quit' in page.banner.text.text()
 
 
 def test_diagnostics_copy_a_report_and_open_the_proton_log_once_there_is_one(qt, window, monkeypatch):
@@ -1718,14 +1717,14 @@ def unseen(qt, tmp_path, monkeypatch):
     """A window as a shortcut starts it: not shown, with an installation folder and Retail installed."""
     from scuffle import discovery, settings as settings_module
     from scuffle.settings import Settings
-    from scuffle.ui import accounts, app as ui
+    from scuffle.ui import accounts, app as ui, catalog_refresh, updates
 
     def offline(url, *args, **kwargs):
         raise OSError('Tests never reach the version service')
     monkeypatch.setattr(discovery, 'fetch', offline)
     for name in ['config_dir', 'data_dir', 'cache_dir']:
         monkeypatch.setattr(settings_module, name, lambda name=name: tmp_path / name)
-        for module in (ui, accounts):
+        for module in (ui, accounts, catalog_refresh, updates):
             monkeypatch.setattr(module, name, lambda name=name: tmp_path / name, raising=False)
     Settings(root=str(tmp_path / 'games')).save()
     quits = []
@@ -1774,7 +1773,7 @@ def test_a_shortcut_opens_the_window_on_a_client_that_needs_something_first(qt, 
     monkeypatch.setattr(unseen.downloads, 'enqueue', lambda client, kind, **kwargs: (
         queued.append((client, kind)), Job(client, kind, status=QUEUED))[1])
     if need in ('update', 'hidden-and-behind'):
-        unseen.updates['wow'] = '12.1.7.71000'
+        unseen.updates.behind['wow'] = '12.1.7.71000'
     if need == 'hidden-and-behind':
         unseen.settings.unlisted('wow')
         unseen.populate()
@@ -2032,14 +2031,14 @@ def test_a_new_version_is_announced_once_also_after_a_restart(qt, window, tmp_pa
     installed(window, monkeypatch, ['wow', 'wowf'])
     window.populate()
     window.client_list.select('wowf')
-    window.on_updates({'wow': '12.0.7.1', 'wowf': False})
-    window.on_updates({'wow': '12.0.7.1', 'wowf': False})      # the check half an hour later
+    window.updates.on_checked({'wow': '12.0.7.1', 'wowf': False})
+    window.updates.on_checked({'wow': '12.0.7.1', 'wowf': False})      # the check half an hour later
     assert shown == [('wow', 'Update for World of Warcraft', 'Version 12.0.7.1 is available.')]
     restarted = ui.MainWindow()
     try:
         later = notifications(restarted, monkeypatch)
-        restarted.on_updates({'wow': '12.0.7.1'})
-        restarted.on_updates({'wow': '12.0.8.2'})
+        restarted.updates.on_checked({'wow': '12.0.7.1'})
+        restarted.updates.on_checked({'wow': '12.0.8.2'})
         assert later == [('wow', 'Update for World of Warcraft', 'Version 12.0.8.2 is available.')]
     finally:
         restarted.close()
@@ -2101,7 +2100,7 @@ def test_a_game_that_quits_unexpectedly_notifies(qt, window, tmp_path, monkeypat
     window.play('wow')
     wait_until(qt, lambda: window.phases.get('wow') == 'Running')
     if force:
-        window.close_game('wow', force=True)
+        window.games.close('wow', force=True)
         qt.processEvents()
     release.set()
     wait_until(qt, lambda: 'wow' not in window.phases)
@@ -2169,7 +2168,7 @@ def test_the_tray_starts_a_client_as_its_main_button_does(qt, window, tmp_path, 
     monkeypatch.setattr(ui, 'CDNClient', lambda *args: None)
     monkeypatch.setattr(ui, 'update_available', lambda *args: True)
     window.populate()
-    window.updates['wowf'] = True
+    window.updates.behind['wowf'] = True
     window.refresh()
     actions = window.background.tray.client_actions
     assert actions['wowf'].text() == 'Update Forever'
@@ -2304,7 +2303,7 @@ def test_the_update_check_queues_updates_only_for_clients_the_user_lets_update(q
     window.settings.extra_clients = ['wowt']
     window.populate()
     window.client_list.select('wow_classic')        # neither client is on screen
-    window.on_updates({'wow': '12.0.7.1', 'wowt': '12.0.8.1'})
+    window.updates.on_checked({'wow': '12.0.7.1', 'wowt': '12.0.8.1'})
     # Without consent nothing downloads, and the notification asks.
     assert window.downloads.jobs == []
     assert shown == [('wow', 'Update for World of Warcraft', ['update', 'always']),
@@ -2331,7 +2330,7 @@ def test_the_update_check_queues_updates_only_for_clients_the_user_lets_update(q
     action.trigger()
     assert automatic(window, 'wow') == ('update', PAUSED, False)
     assert Settings.load().auto_update_except == ['wow']
-    window.on_updates({'wow': '12.0.7.1'})
+    window.updates.on_checked({'wow': '12.0.7.1'})
     assert automatic(window, 'wow') == ('update', PAUSED, False)
 
 
@@ -2346,7 +2345,7 @@ def test_the_notification_and_the_page_offer_updating_now_or_always(qt, window, 
     offered(window, monkeypatch)
     window.populate()
     window.client_list.select('wowf' if choice != 'page' else 'wow')
-    window.on_updates({'wow': '12.0.7.1'})
+    window.updates.on_checked({'wow': '12.0.7.1'})
     window.client_list.select('wow')
     window.show_client_page()
     page = window.client_page
@@ -2370,7 +2369,7 @@ def test_an_automatic_update_waits_while_a_game_starts_or_runs_and_says_so(qt, w
     window.open_library()
     installed(window, monkeypatch, ['wow', 'wowf'])
     window.populate()
-    window.on_updates({'wowf': '12.0.7.1'})
+    window.updates.on_checked({'wowf': '12.0.7.1'})
     assert automatic(window, 'wowf') == ('update', QUEUED, True)
     # Retail is only being started, before its game reads anything.
     window.on_phase('wow', 'Checking for updates')
@@ -2380,12 +2379,12 @@ def test_an_automatic_update_waits_while_a_game_starts_or_runs_and_says_so(qt, w
     assert window.status('wowf') == ('Waiting for games', 'attention')
     assert window.client_page.phase.full == 'Starts once every game in this folder has closed'
     window.on_task_finished('wow', '')
-    window.on_running_scanned(window.library, set())
+    window.games.on_scanned(window.library, set())
     assert automatic(window, 'wowf') == ('update', QUEUED, True)
     # A game Scuffle did not start, found by the scan of the processes.
-    window.on_running_scanned(window.library, {'wow'})
+    window.games.on_scanned(window.library, {'wow'})
     assert automatic(window, 'wowf') == ('update', PAUSED, True)
-    window.on_running_scanned(window.library, set())
+    window.games.on_scanned(window.library, set())
     assert automatic(window, 'wowf') == ('update', QUEUED, True)
 
 
@@ -2400,7 +2399,7 @@ def test_play_starts_the_installed_build_ahead_of_an_automatic_update_which_carr
     window.open_library()
     installed(window, monkeypatch, ['wowf'])
     window.populate()
-    window.on_updates({'wowf': '1.60.2.71200'})
+    window.updates.on_checked({'wowf': '1.60.2.71200'})
     assert automatic(window, 'wowf') == ('update', QUEUED, True)
     window.client_list.select('wowf')
     window.refresh()
@@ -2439,7 +2438,7 @@ def test_a_start_waits_for_an_update_that_is_already_replacing_the_build(qt, win
     window.open_library()
     installed(window, monkeypatch, ['wowf'])
     window.populate()
-    window.on_updates({'wowf': '1.60.2.71200'})
+    window.updates.on_checked({'wowf': '1.60.2.71200'})
     window.downloads.job('wowf').status = RUNNING
     replacing = {'wowf': True}
     monkeypatch.setattr(window.downloads, 'activating', lambda code: replacing.get(code, False))
@@ -2478,7 +2477,7 @@ def test_a_start_whose_check_meets_a_just_queued_automatic_update_goes_ahead_of_
     window.phases['wow'] = 'Running'            # another game holds automatic updates
     window.sync_game_downloads()
     window.phases['wowf'] = 'Checking for updates'
-    window.on_updates({'wowf': '1.60.2.71200'})        # the regular check, while Play's own one runs
+    window.updates.on_checked({'wowf': '1.60.2.71200'})        # the regular check, while Play's own one runs
     assert automatic(window, 'wowf') == ('update', PAUSED, True)
     started = []
     monkeypatch.setattr(window, 'play', lambda code, mode=None: started.append((code, mode)))
@@ -2490,14 +2489,13 @@ def test_a_start_whose_check_meets_a_just_queued_automatic_update_goes_ahead_of_
 def test_the_update_check_answers_before_recording_configurations_and_only_for_its_folder(qt, window, tmp_path,
                                                                                          monkeypatch):
     from scuffle.library import Library
-    from scuffle.ui import app as ui
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
     checked = window.library
     monkeypatch.setattr(checked, 'installed', lambda: ['wowf'])
     monkeypatch.setattr(checked, 'state', lambda code: {'region': 'eu'} if code == 'wowf' else None)
-    monkeypatch.setattr(ui, 'CDNClient', lambda *args: object())
-    monkeypatch.setattr(ui, 'update_available', lambda *args: False)
+    monkeypatch.setattr('scuffle.ui.updates.CDNClient', lambda *args: object())
+    monkeypatch.setattr('scuffle.ui.updates.update_available', lambda *args: False)
     release, refreshed = threading.Event(), []
 
     def refresh(code, cdn):
@@ -2505,13 +2503,13 @@ def test_the_update_check_answers_before_recording_configurations_and_only_for_i
         refreshed.append(code)
         return False
     monkeypatch.setattr(window.downloads, 'refresh_published', refresh)
-    ui.MainWindow.check_updates(window)
-    wait_until(qt, lambda: not window.checking_updates)        # answered while the refresh still waits
-    assert window.updates['wowf'] is False and not refreshed
+    window.updates.check()
+    wait_until(qt, lambda: not window.updates.checking)        # answered while the refresh still waits
+    assert window.updates.behind['wowf'] is False and not refreshed
     release.set()
     wait_until(qt, lambda: refreshed == ['wowf'])
     # A check of a folder the window has left records nothing in the one it shows now.
-    window.refresh_published(Library(tmp_path / 'other'), 'wowf', object())
+    window.updates.refresh_published(Library(tmp_path / 'other'), 'wowf', object())
     assert refreshed == ['wowf']
 
 
@@ -2531,10 +2529,10 @@ def test_an_automatic_update_says_its_version_when_done_and_its_failure_once(qt,
     shown = notifications(window, monkeypatch)
     window.populate()
     window.client_list.select('wow_classic')        # neither client is on screen
-    window.on_updates({'wow': '12.1.5.70575', 'wowf': '12.0.7.1'})
+    window.updates.on_checked({'wow': '12.1.5.70575', 'wowf': '12.0.7.1'})
     wait_until(qt, lambda: len(shown) >= 2 and all(
         window.downloads.job(c).status in {DONE, FAILED} for c in ['wow', 'wowf']))
-    window.on_updates({'wow': False, 'wowf': '12.0.7.1'})         # the next check, half an hour later
+    window.updates.on_checked({'wow': False, 'wowf': '12.0.7.1'})         # the next check, half an hour later
     qt.processEvents()
     assert shown == [('wow', 'World of Warcraft updated to 12.1.5.70575', 'Updated automatically. Ready to play.'),
                      ('wowf', 'Forever did not update', 'Not enough free space: about 80 GB are needed')]
@@ -2546,7 +2544,7 @@ def test_the_tray_says_when_the_next_check_runs_and_checks_now(qt, window, tmp_p
     window.open_library()
     installed(window, monkeypatch, ['wow'])
     checks = []
-    monkeypatch.setattr(window, 'check_updates', lambda: checks.append(True))
+    monkeypatch.setattr(window.updates, 'check', lambda: checks.append(True))
     window.update_timer.start(270_000)        # 4.5 minutes, as the minute starts
     window.refresh()
     tray = window.background.tray
@@ -2559,7 +2557,6 @@ def test_the_tray_says_when_the_next_check_runs_and_checks_now(qt, window, tmp_p
 
 def test_a_start_at_sign_in_stays_in_the_tray_and_shows_the_window_without_one(qt, window, monkeypatch):
     from PySide6.QtWidgets import QSystemTrayIcon
-    from scuffle.ui import app as ui
     available = {'tray': True}
     monkeypatch.setattr(QSystemTrayIcon, 'isSystemTrayAvailable', staticmethod(lambda: available['tray']))
     try:

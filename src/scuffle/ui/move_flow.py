@@ -40,7 +40,7 @@ class MoveFlow(Part):
         window = self.window
         if window.moving():
             return 'The installation folder is being moved.'
-        if window.phases or window.running_now():
+        if window.phases or window.games.running_now():
             return 'Close the game before moving the installation folder.'
         if window.downloads and any(j.status != DONE for j in window.downloads.jobs):
             return 'Finish or remove every download before moving the installation folder.'
@@ -126,6 +126,6 @@ class MoveFlow(Part):
             window.settings_page.show_root(window.settings.root)
             window.open_library()
             window.measure_storage()
-            window.check_updates()
+            window.updates.check()
             window.notify(f'The installation folder is now {task.destination}.' + (later if leftover else ''),
                           'info', client='')

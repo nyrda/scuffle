@@ -42,7 +42,7 @@ def main(output: Path) -> None:
     ui.selfupdate.latest = lambda: None      # the pictures show made-up states, not GitHub's
     window = ui.MainWindow()
     window.screens_output = output
-    window.check_updates = lambda: None
+    window.updates.check = lambda: None
     fake_installed(window, 'wow')               # one installed client in a throwaway folder
     window.clear_notice('')
     window.library.installed = lambda: ['wow']
@@ -78,7 +78,7 @@ def main(output: Path) -> None:
                 application.processEvents()
             window.grab().save(str(output / f'{name}-{size}.png'))
 
-    window.updates.clear()
+    window.updates.behind.clear()
     window.client_list.select('wow')
     shot('01-installed-ready')
     # Signed in with two WoW accounts: the game asks until one is picked in the sidebar.
@@ -161,10 +161,10 @@ def main(output: Path) -> None:
         window.downloads.jobs.clear()
         window.clear_notice('wow_classic_era')
     window.client_list.select('wow')
-    window.updates['wow'] = True
+    window.updates.behind['wow'] = True
     shot('05-update-available')                 # with automatic updates off, the page asks once more
     automatic_states(window, shot, output, application)
-    window.updates['wow'] = False
+    window.updates.behind['wow'] = False
     window.phases['wow'] = 'Connecting'
     shot('06-launching')
     window.phases['wow'] = 'In login queue · 1,234 ahead · about 12 min'
