@@ -60,7 +60,7 @@ MUTATIONS = [
     ('move-while-busy', [REFUSE + '[running-Close World of Warcraft]', REFUSE + '[job-Finish or remove every download]'], [
         replace(MOVE, '            refuse_busy(library, has_jobs)\n', '')]),
     ('move-links-and-mounts', [REFUSE + '[link-link at _retail_/INTERFACE/elsewhere]', REFUSE + '[mount-mounted at]'], [
-        replace(MOVE, 'if stat.S_ISLNK(info.st_mode) or path.is_junction():', 'if False:'),
+        replace(MOVE, "if stat.S_ISLNK(info.st_mode) or getattr(path, 'is_junction', lambda: False)():", 'if False:'),
         replace(MOVE, '    if mounted:\n', '    if False:\n')]),
     ('ignore-free-space', [REFUSE + '[space-free, but the installation needs]'], [
         replace(MOVE, '    if free < total + SPARE:\n        raise', '    if False:\n        raise')]),

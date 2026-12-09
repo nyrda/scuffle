@@ -48,10 +48,11 @@ MUTATIONS = [
     ('skip-cleanup', [REMOVAL, test('library', 'defers_cleanup_while_another_client_runs')], [
         replace(LIB, 'cleanup = self.cleanup(threshold=0.0)', 'cleanup = {}')]),
     ('skip-build-info', [REMOVAL], [
-        replace(LIB, '        self.write_build_info()\n        if client.exists():', '        if client.exists():')]),
+        replace(LIB, '        self.write_build_info()\n        self.uninstall_record.unlink()',
+                '        self.uninstall_record.unlink()')]),
     ('discard-shared-content', [REMOVAL], [
-        replace(LIB, '        for code in self.installed():\n            if self.pending(code):',
-                '        plans = []\n        for code in self.installed():\n            if self.pending(code):')]),
+        replace(LIB, "        live = self.state_dir / 'live.sqlite'\n",
+                "        plans = []\n        live = self.state_dir / 'live.sqlite'\n")]),
     ('discard-settings', [BACKUP + '[True]'], [
         replace(LIB, "if record['keep_settings'] and trash.exists():", 'if False and trash.exists():')]),
     ('ignore-delete-settings-choice', [BACKUP + '[False]'], [
@@ -64,7 +65,8 @@ MUTATIONS = [
     ('allow-download-job', [BUSY + '[job]'], [
         replace(LIB, 'if self.has_download_job(code):', 'if False:')]),
     ('skip-path-safety', [test('library', 'refuses_symlinks_without_touching_the_target'),
-                          test('library', 'refuses_unsafe_or_other_client_folder')], [
+                          test('library', 'refuses_unsafe_or_other_client_folder'),
+                          test('library', 'never_crosses_into_another_file_system')], [
         # Remove the cooperating checks as a unit, including the pre-existing
         # lock check. Leaving a second guard would produce an equivalent mutant.
         replace(LIB, '        self.reject_symlinks()\n', ''),
