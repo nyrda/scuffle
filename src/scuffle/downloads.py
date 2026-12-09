@@ -15,7 +15,7 @@ import time
 from typing import Callable
 
 from . import catalog, events, imports, memory, move
-from .library import Cancelled, Library, LibraryError, Updater, atomic_json, default_preferences
+from .library import Cancelled, Library, LibraryError, Updater, atomic_json, default_preferences, refresh_published
 from .ngdp.cdn import CDNClient, Throttle
 from .settings import Settings, cache_dir, data_dir
 from .rates import RateSmoother
@@ -100,6 +100,8 @@ class DownloadManager:
         # Resumes asked for while the job was stopping, and whether each was the user's own.
         self._resume_requested: dict[str, bool] = {}
         self._stopping = False
+        self._refreshing = 0                  # refreshes of a client's published configuration under way
+        self._activating: str | None = None   # the client whose installed build is being replaced
         library.has_download_job = self._has_download_job
         self._restore()
         # Unstarted uninstall requests are deliberately not restored. A committed
@@ -115,8 +117,20 @@ class DownloadManager:
             record = None       # the window reports a damaged journal
         if record:
             self.moving = MoveTask(record['source'], record['destination'], settle=True)
+        elif not code:
+            self._settle_build_info()
         self._worker = threading.Thread(target=self._run, name='scuffle-downloads', daemon=True)
         self._worker.start()
+
+    def _settle_build_info(self) -> None:
+        """Finish a refresh of published configurations that stopped halfway, from what is on disk.
+        Before the worker starts, so nothing else holds the folder. A failure waits for the next start."""
+        try:
+            if self.library.exists():
+                with self.library.locked():
+                    self.library.settle_build_info()
+        except (LibraryError, OSError, ValueError):
+            pass
 
     def _client(self, code: str, region: str) -> CDNClient:
         return CDNClient(cache_dir(), region, code, workers=self.settings.workers, throttle=self.throttle)
@@ -437,6 +451,26 @@ class DownloadManager:
         with self._lock:
             return self._current is not None or bool(self.moving and self.moving.active)
 
+    def refresh_published(self, code: str, client: CDNClient) -> bool:
+        """Record a new CDN configuration or keyring of an installed build, as library.refresh_published.
+
+        It takes the folder between jobs, and no job starts meanwhile. While a job or a move
+        runs it does nothing, and the next check tries again.
+        """
+        with self._lock:
+            if self._stopping or self._current is not None or (self.moving and self.moving.active):
+                return False
+            self._refreshing += 1
+        try:
+            if self.library.uninstalling():
+                return False        # its journal is the worker's to finish
+            with self.library.locked():
+                return refresh_published(self.library, code, client)
+        finally:
+            with self._lock:
+                self._refreshing -= 1
+                self._lock.notify_all()
+
     # Moving the installation folder
 
     def start_move(self, destination: str) -> MoveTask:
@@ -488,6 +522,9 @@ class DownloadManager:
     def _next(self) -> Job | None:
         with self._lock:
             while not self._stopping:
+                if self._refreshing:
+                    self._lock.wait()
+                    continue
                 if self.moving and self.moving.status == QUEUED:
                     self.moving.status = RUNNING
                     return self.moving
@@ -632,7 +669,7 @@ class DownloadManager:
                 raise Cancelled('A game is running')
             updater = Updater(self.library, job.client, self.client_factory(job.client, region),
                               region=region, locale=locale, seed_from=seed, progress=progress,
-                              cancelled=cancelled, may_publish=lambda: not self._game_holds(job))
+                              cancelled=cancelled, may_publish=lambda: self._may_activate(job))
             try:
                 if job.kind == 'verify':
                     result = updater.verify()
@@ -650,6 +687,8 @@ class DownloadManager:
                 result = updater.run()
             finally:
                 updater.close()
+                with self._lock:
+                    self._activating = None
             if seed is not None and job.copy_settings:
                 job.stage, job.step = 'copying_settings', None
                 self._notify(job)
@@ -679,6 +718,22 @@ class DownloadManager:
                 self._game_holds(job)
             return self._pause.is_set()
         return cancelled
+
+    def _may_activate(self, job: Job) -> bool:
+        """The one decision to replace the installed build, under the queue lock. A Play that holds
+        this update either comes first and stops it here, or finds it activating and waits."""
+        if self._game_holds(job):
+            return False
+        with self._lock:
+            if self._pause.is_set():
+                return False
+            self._activating = job.client
+            return True
+
+    def activating(self, code: str) -> bool:
+        """Whether the client's job has begun to replace its installed build and will not stop for a game."""
+        with self._lock:
+            return self._activating == code
 
     def _game_holds(self, job: Job) -> bool:
         """Look for a game of the folder now. One holds an automatic update, as if the window had seen it."""

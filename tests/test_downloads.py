@@ -257,6 +257,48 @@ def test_automatic_updates_wait_for_any_game_of_the_folder_and_start_after_the_l
         ('wow', QUEUED), ('wowf', RUNNING), ('wow_classic', QUEUED)]
 
 
+def test_recording_a_published_configuration_and_a_job_never_hold_the_folder_together(managers, monkeypatch):
+    from scuffle import downloads
+    manager = managers()
+    manager.library.create()
+    inside, release = threading.Event(), threading.Event()
+
+    def refresh(library, code, client):
+        inside.set()
+        assert release.wait(10)
+        return True
+    monkeypatch.setattr(downloads, 'refresh_published', refresh)
+    refreshing = threading.Thread(target=manager.refresh_published, args=('wow', None))
+    refreshing.start()
+    assert inside.wait(10)
+    manager.enqueue('wowf', 'install')
+    picked = []
+    worker = threading.Thread(target=lambda: picked.append(manager._next()))
+    worker.start()
+    worker.join(0.2)
+    assert worker.is_alive() and not picked             # the job waits for the folder
+    release.set()
+    refreshing.join(10)
+    worker.join(10)
+    assert picked == [manager.job('wowf')]
+    # While that job runs, the next check's refresh leaves the folder to it.
+    assert manager.refresh_published('wow', None) is False
+
+
+@pytest.mark.parametrize('first', ['play', 'activation'])
+def test_play_and_replacing_the_installed_build_exclude_each_other(managers, first):
+    manager = managers(auto_update=True)
+    job = manager.enqueue_automatic('wow', '12.0.7.1')
+    assert manager._next() is job
+    if first == 'play':
+        manager.set_playing(True)
+        assert manager._may_activate(job) is False and not manager.activating('wow')
+    else:
+        assert manager._may_activate(job) is True
+        manager.set_playing(True)           # too late to stop it, so the start waits for it
+        assert manager.activating('wow')
+
+
 def test_an_automatic_update_paused_or_resumed_by_hand_is_the_users_own(managers):
     manager = managers(auto_update=True)
     manager.enqueue_automatic('wow', '12.0.7.1')

@@ -1411,3 +1411,206 @@ def test_cleanup_refuses_when_an_installed_client_is_missing_its_plan(tmp_path):
     with library.locked():
         with pytest.raises(LibraryError, match="missing its install plan"):
             library.cleanup()
+
+
+def republish(build, part):
+    """Blizzard publishes a new CDN configuration or keyring for the same build."""
+    data = b"archives =\n# republished\n" if part == "cdn" else b"keyring two\n"
+    key = md5(data).hex()
+    build.configs[key] = data
+    build.version["CDNConfig" if part == "cdn" else "KeyRing"] = key
+    return key
+
+
+def game_files(root):
+    return {path: path.read_bytes() for path in (root / "_forever_").rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("part", ["cdn", "keyring"])
+def test_a_new_cdn_configuration_or_keyring_of_the_installed_build_is_recorded_without_an_update(tmp_path, part):
+    from scuffle.library import refresh_published, update_available
+    root, build = tmp_path / "install", SyntheticBuild(version_keyring=b"keyring one\n")
+    run_build(root, FixtureCDN(build, tmp_path / "first"))
+    files = game_files(root)
+    key = republish(build, part)
+    client, library = FixtureCDN(build, tmp_path / "second"), Library(root)
+    assert update_available(library, "wowf", client) is False
+    with library.locked():
+        assert refresh_published(library, "wowf", client) is True
+        assert refresh_published(library, "wowf", client) is False
+    assert library.state("wowf")["cdn_config" if part == "cdn" else "keyring"] == key
+    assert key in (root / ".build.info").read_text()
+    assert client.metadata_keys == client.fetched_keys == []
+    assert game_files(root) == files
+    # The check compares the state, .build.info and every configuration it names.
+    with updater_for(root, FixtureCDN(build, tmp_path / "verify")) as updater:
+        assert updater.verify()["ok"]
+
+
+def test_a_new_build_is_an_update_and_its_configuration_is_left_to_that_update(tmp_path):
+    from scuffle.library import refresh_published, update_available
+    root = tmp_path / "install"
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
+    library = Library(root)
+    before = library.state("wowf")
+    client = FixtureCDN(SyntheticBuild("0.0.1.2", changed=b"version two"), tmp_path / "second")
+    assert update_available(library, "wowf", client) is True
+    with library.locked():
+        assert refresh_published(library, "wowf", client) is False
+    assert library.state("wowf") == before
+
+
+def test_an_update_to_a_new_cdn_configuration_of_the_same_build_keeps_its_plan(tmp_path):
+    root, build = tmp_path / "install", SyntheticBuild()
+    run_build(root, FixtureCDN(build, tmp_path / "first"))
+    republish(build, "cdn")
+    stages = []
+    result = run_build(root, FixtureCDN(build, tmp_path / "second"), progress=lambda event: stages.append(event["stage"]))
+    assert result["complete"] and "planning" not in stages
+
+
+def test_a_pause_stops_planning_and_the_installed_build_stays_whole_and_playable(tmp_path):
+    from scuffle.library import Cancelled
+    root = tmp_path / "install"
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
+    planning = []
+    client = FixtureCDN(SyntheticBuild("0.0.1.2", changed=b"version two"), tmp_path / "second")
+    with updater_for(root, client, progress=lambda event: planning.append(event["stage"] == "planning"),
+                     cancelled=lambda: any(planning)) as updater:
+        with pytest.raises(Cancelled):
+            updater.run()
+    assert client.fetched_keys == []
+    plan = sqlite3.connect(root / ".scuffle/clients/wowf/plan.sqlite")
+    try:
+        # Half a plan describes no build, so the check plans the installed one for itself.
+        assert plan.execute("SELECT count(*) FROM metadata WHERE name='signature'").fetchone() == (0,)
+    finally:
+        plan.close()
+    with updater_for(root, FixtureCDN(SyntheticBuild(), tmp_path / "verify")) as updater:
+        assert updater.verify()["ok"]
+    library = Library(root)
+    assert library.state("wowf")["version"] == "0.0.1.1" and library.playable("wowf")
+
+
+@pytest.mark.parametrize("phase, playable", [("preparing", True), ("downloading", True), ("activating", False)])
+def test_an_unfinished_update_leaves_the_installed_build_playable_until_it_replaces_it(tmp_path, phase, playable):
+    from scuffle.library import atomic_json
+    root = tmp_path / "install"
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
+    library = Library(root)
+    atomic_json(library.client_dir("wowf") / "pending.json", {"phase": phase})
+    assert library.playable("wowf") is playable
+
+
+def test_a_retry_of_an_interrupted_activation_is_never_playable(tmp_path):
+    from scuffle.library import Cancelled, atomic_json
+    root = tmp_path / "install"
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
+    library = Library(root)
+    # A crash while files were replaced, then a retry that pauses before it activates again.
+    atomic_json(library.client_dir("wowf") / "pending.json", {"phase": "activating"})
+    planning = []
+    with pytest.raises(Cancelled):
+        run_build(root, FixtureCDN(SyntheticBuild("0.0.1.2", changed=b"version two"), tmp_path / "second"),
+                  progress=lambda event: planning.append(event["stage"] == "planning"),
+                  cancelled=lambda: any(planning))
+    assert library.pending("wowf")["phase"] == "preparing" and not library.playable("wowf")
+
+
+def test_the_activating_phase_is_durable_before_the_indexes_are_published(tmp_path, monkeypatch):
+    root = tmp_path / "install"
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
+    phases = []
+    publish = CascStore.publish
+
+    def recorded(store, *args, **kwargs):
+        phases.append(Library(root).pending("wowf")["phase"])
+        return publish(store, *args, **kwargs)
+    monkeypatch.setattr(CascStore, "publish", recorded)
+    run_build(root, FixtureCDN(SyntheticBuild("0.0.1.2", changed=b"version two"), tmp_path / "second"))
+    assert phases == ["activating"]
+
+
+def test_cleanup_refuses_the_empty_plan_a_check_leaves_for_a_client_without_one(tmp_path):
+    root, build = tmp_path / "install", SyntheticBuild()
+    run_build(root, FixtureCDN(build, tmp_path / "first"))
+    (root / ".scuffle/clients/wowf/plan.sqlite").unlink()
+    with updater_for(root, FixtureCDN(build, tmp_path / "verify")) as updater:
+        assert updater.verify()["ok"]
+    assert (root / ".scuffle/clients/wowf/plan.sqlite").is_file()
+    with install_lock(root) as library, pytest.raises(UpdateError, match="missing its install plan"):
+        library.cleanup()
+    with CascSource(root) as published:
+        assert published.read(build.common.ekey) == build.common.encoded
+
+
+def test_a_plan_is_signed_only_once_it_lists_every_object_it_needs(tmp_path, monkeypatch):
+    from scuffle.library import Plan
+    root = tmp_path / "install"
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
+    add = Plan.add
+
+    def failing(plan, entries):
+        entries = list(entries)
+        if entries and all(entry.priority == -10 for entry in entries):
+            raise OSError("the disk is full")
+        return add(plan, entries)
+    monkeypatch.setattr(Plan, "add", failing)
+    with pytest.raises(OSError):
+        run_build(root, FixtureCDN(SyntheticBuild("0.0.1.2", changed=b"version two"), tmp_path / "second"))
+    plan = sqlite3.connect(root / ".scuffle/clients/wowf/plan.sqlite")
+    try:
+        assert plan.execute("SELECT count(*) FROM metadata WHERE name='signature'").fetchone() == (0,)
+    finally:
+        plan.close()
+
+
+def test_a_complete_plan_signed_by_an_earlier_version_is_kept_for_the_same_build(tmp_path):
+    root, build = tmp_path / "install", SyntheticBuild()
+    run_build(root, FixtureCDN(build, tmp_path / "first"))
+    # Earlier versions signed a plan with the whole snapshot, CDN configuration included.
+    plan = sqlite3.connect(root / ".scuffle/clients/wowf/plan.sqlite")
+    try:
+        state = installed_state(root)
+        legacy = {name: state[name] for name in ("product", "region", "locale", "version", "build_config",
+                                                 "cdn_config", "version_record", "cdn_record", "folder", "keyring")}
+        plan.execute("UPDATE metadata SET value=? WHERE name='signature'", (json.dumps(legacy, sort_keys=True),))
+        plan.commit()
+    finally:
+        plan.close()
+    republish(build, "cdn")
+    stages = []
+    run_build(root, FixtureCDN(build, tmp_path / "second"), progress=lambda event: stages.append(event["stage"]))
+    assert "planning" not in stages
+
+
+def test_a_new_cdn_hosts_row_of_the_installed_build_is_recorded(tmp_path):
+    from scuffle.library import refresh_published
+    root, build = tmp_path / "install", SyntheticBuild()
+    run_build(root, FixtureCDN(build, tmp_path / "first"))
+    build.cdn["Hosts"] = "moved.invalid"
+    library = Library(root)
+    with library.locked():
+        assert refresh_published(library, "wowf", FixtureCDN(build, tmp_path / "second")) is True
+    assert "moved.invalid" in (root / ".build.info").read_text()
+    with updater_for(root, FixtureCDN(build, tmp_path / "verify")) as updater:
+        assert updater.verify()["ok"]
+
+
+def test_a_refresh_interrupted_after_build_info_is_settled_at_the_next_start_without_the_network(tmp_path,
+                                                                                                 monkeypatch):
+    from scuffle.downloads import DownloadManager
+    from scuffle.settings import Settings
+    root, build = tmp_path / "install", SyntheticBuild()
+    run_build(root, FixtureCDN(build, tmp_path / "first"))
+    library = Library(root)
+    # A crash after .build.info named a new CDN configuration, before the state did.
+    library.write_build_info(replacing=library.state("wowf") | {"version_record": build.version | {
+        "CDNConfig": "f" * 32}})
+    monkeypatch.setattr(DownloadManager, "_run", lambda self: None)
+    manager = DownloadManager(Settings(root=str(root)), Library(root))
+    try:
+        with updater_for(root, FixtureCDN(build, tmp_path / "verify")) as updater:
+            assert updater.verify()["ok"]
+    finally:
+        manager.shutdown()
