@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLineEdit, QP
 from .. import catalog
 from ..launch_options import GRAPHICS, SWITCHES, WINDOW, ClientOptions, OptionError, split_arguments
 from .launch_options import FIELD_TOP, SAVE_DELAY, EnvironmentEditor, add_row, problem_label, say
-from .pages import GUTTER, PAGE_MARGINS, Page, SettingsPage, column, scrolling
+from .pages.base import GUTTER, PAGE_MARGINS, Page, card, column, row, scrolling
 from .widgets import ElidedLabel, Segmented, fixed, label
 
 
@@ -63,18 +63,18 @@ class ClientOptionsPage(Page):
         self.centre(column(header_layout)).addLayout(title_row)
         self.on_escape(self.closed.emit)
 
-        grid = SettingsPage.card(content, 'Game arguments',
+        grid = card(content, 'Game arguments',
                                  'Options the game itself offers. Scuffle always adds -launcherlogin '
                                  'and -uid, and the game mode.')
         self.graphics = Segmented()
         self.graphics.set_options(list(GRAPHICS), '')
         self.graphics.changed.connect(self._edited)
-        SettingsPage.row(grid, 'Graphics', self.graphics)
+        row(grid, 'Graphics', self.graphics)
         self.display = Segmented()
         self.display.set_options(list(WINDOW), '')
         self.display.changed.connect(self._edited)
         self.display.setToolTip('Fullscreen is a borderless window covering the screen.')
-        SettingsPage.row(grid, 'Window', self.display)
+        row(grid, 'Window', self.display)
         switches = QGridLayout()
         switches.setHorizontalSpacing(16)
         switches.setVerticalSpacing(6)
@@ -85,7 +85,7 @@ class ClientOptionsPage(Page):
             box.toggled.connect(self._edited)
             switches.addWidget(box, index // 2, index % 2)
             self.switches[switch.argument] = box
-        SettingsPage.row(grid, 'Options', switches)
+        row(grid, 'Options', switches)
         self.arguments = fixed(QLineEdit())
         self.arguments.setPlaceholderText('For example -config Config2.wtf')
         self.arguments.setToolTip('More arguments for Wow.exe, split as a shell would.')
@@ -103,7 +103,7 @@ class ClientOptionsPage(Page):
         self.environment = None
         self._hidden_environment: dict[str, str] = {}     # kept for Linux when this page cannot show it
         if linux:
-            grid = SettingsPage.card(content, 'Environment',
+            grid = card(content, 'Environment',
                                      'Added to the variables in Settings. A name set here wins.')
             self.environment = EnvironmentEditor()
             self.environment.changed.connect(self._edited)

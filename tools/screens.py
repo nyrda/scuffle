@@ -275,7 +275,7 @@ def main(output: Path) -> None:
     launch_states(window, shot)
     tray_menu(window, application, output)
     from scuffle.ui import pages
-    pages.open_browser = lambda url: None
+    pages.sign_in.open_browser = lambda url: None
     window.signed_in = lambda: False             # the sign-in page only appears without a session
     # Scuffle's own sign-in window. A stand-in page, so no state reaches Battle.net or shows its artwork.
     stand_in = ('data:text/html,<body style="margin:0;background:%23101826;color:%23c8d2e4;font:16px sans-serif;'

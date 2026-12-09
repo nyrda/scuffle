@@ -33,7 +33,7 @@ def qt():
 
 
 def test_copied_redirect_signs_in_once_and_leaves_no_ticket_on_the_clipboard(qt, monkeypatch):
-    monkeypatch.setattr(pages, 'open_browser', lambda url: None)
+    monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
     page = pages.SignInPage()
     results = []
     page.finished.connect(results.append)
@@ -56,7 +56,7 @@ def test_copied_redirect_signs_in_once_and_leaves_no_ticket_on_the_clipboard(qt,
 
 
 def test_clipboard_text_from_before_the_sign_in_is_ignored(qt, monkeypatch):
-    monkeypatch.setattr(pages, 'open_browser', lambda url: None)
+    monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
     qt.clipboard().setText('http://localhost:0/?ST=EU-old-1&flowTrackingId=')
     page = pages.SignInPage()
     results = []
@@ -241,7 +241,7 @@ def test_a_queued_client_offers_nothing_to_pause(qt, window, tmp_path):
 
 def test_the_sidebar_cannot_start_a_second_sign_in_during_one(qt, window, monkeypatch, tmp_path):
     from PySide6.QtCore import Qt
-    monkeypatch.setattr(pages, 'open_browser', lambda url: None)
+    monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
     monkeypatch.setattr(window.library, 'installed', lambda: ['wow'])
@@ -326,7 +326,7 @@ def test_files_cannot_be_checked_while_the_game_runs(qt, window, tmp_path, monke
 
 
 def test_the_download_bar_cannot_switch_clients_during_a_sign_in(qt, window, monkeypatch):
-    monkeypatch.setattr(pages, 'open_browser', lambda url: None)
+    monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
     before = window.selected()
     window.on_sign_in_requested('https://example.invalid/login')
     window.open_client('wow_classic' if before != 'wow_classic' else 'wow')
@@ -1515,7 +1515,7 @@ def test_adding_an_account_refuses_the_address_of_one_already_signed_in(qt, wind
                                                                        save_login):
     from scuffle.auth.vault import Vault
     opened = []
-    monkeypatch.setattr(pages, 'open_browser', opened.append)
+    monkeypatch.setattr(pages.sign_in, 'open_browser', opened.append)
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
     installed(window, monkeypatch, ['wow'])
@@ -1807,7 +1807,7 @@ def test_a_shortcut_with_the_tray_setting_on_still_stops_the_queue_when_it_quits
 
 
 def test_a_shortcut_that_needs_a_sign_in_shows_the_sign_in_page(qt, unseen, monkeypatch):
-    monkeypatch.setattr(pages, 'open_browser', lambda url: None)
+    monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
     unseen.start_shortcut({'play': 'wow', 'wait': False})
     assert unseen.started == [('wow', None)] and not unseen.isVisible()
     unseen.on_sign_in_requested('https://example.invalid/login')
@@ -2837,7 +2837,7 @@ def test_a_browser_session_battlenet_no_longer_knows_shows_the_page(qt, unseen, 
 def test_the_users_choice_of_their_own_browser_is_kept(qt, window, monkeypatch, sign_in_address):
     from scuffle.settings import Settings
     opened = []
-    monkeypatch.setattr(pages, 'open_browser', opened.append)
+    monkeypatch.setattr(pages.sign_in, 'open_browser', opened.append)
     window.settings.sign_in_with_browser = False
     window.on_sign_in_requested(sign_in_address)
     page = window.sign_in_page
@@ -2895,7 +2895,7 @@ from PySide6.QtWidgets import QApplication
 app = QApplication([])
 from scuffle.ui import app as window, pages, websignin
 assert not websignin.available()
-pages.open_browser = lambda url: print('opened the browser')
+pages.sign_in.open_browser = lambda url: print('opened the browser')
 page = pages.SignInPage()
 page.start('https://eu.account.battle.net/login/?externalChallenge=login&app=wow')
 print('embedded', page.embedded, '| switch offered', not page.switch_button.isHidden())
@@ -2951,7 +2951,7 @@ def test_banner_action_runs_its_own_callback_when_another_startup_notice_waits(q
 
 def test_windows_settings_keeps_open_logs_folder_visible(qt, monkeypatch):
     from scuffle.ui import pages
-    monkeypatch.setattr(pages.sys, 'platform', 'win32')
+    monkeypatch.setattr(sys, 'platform', 'win32')
     page = pages.SettingsPage()
     assert page.open_logs is not None and page.open_logs in page.log_buttons
     assert page.open_log is None and page.log_note is None

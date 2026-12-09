@@ -16,7 +16,8 @@ OUTPUT = ROOT / '.pytest_cache' / 'uninstall-mutations'
 LIB = 'src/scuffle/library.py'
 QUEUE = 'src/scuffle/downloads.py'
 APP = 'src/scuffle/ui/app.py'
-PAGES = 'src/scuffle/ui/pages.py'
+CLIENT_PAGE = 'src/scuffle/ui/pages/client.py'
+UNINSTALL_PAGE = 'src/scuffle/ui/pages/uninstall.py'
 
 
 def test(file, name, parameter=''):
@@ -88,13 +89,13 @@ MUTATIONS = [
     ('lose-database-errors', [test('downloads', 'worker_reports_database_errors')], [
         replace(QUEUE, 'RuntimeError, sqlite3.Error) as failure:', 'RuntimeError) as failure:')]),
     ('show-menu-for-uninstalled-client', [MENU + '[none]'], [
-        replace(PAGES, 'self.folder_action, self.uninstall_action, self.menu_separator',
+        replace(CLIENT_PAGE, 'self.folder_action, self.uninstall_action, self.menu_separator',
                 'self.folder_action, self.menu_separator')]),
     ('enable-menu-while-busy', [MENU + f'[{p}]' for p in ['running', 'external_running', 'queued', 'paused', 'failed', 'pending']], [
         replace(APP, '    def uninstall_reason(self, code: str) -> str:\n',
                 "    def uninstall_reason(self, code: str) -> str:\n        return ''\n")]),
     ('unsafe-confirmation-default', [FLOW], [
-        replace(PAGES, 'self.keep.setChecked(True)', 'self.keep.setChecked(False)')]),
+        replace(UNINSTALL_PAGE, 'self.keep.setChecked(True)', 'self.keep.setChecked(False)')]),
     ('ignore-confirmed-choice', [FLOW], [
         replace(APP, 'keep_settings=page.keep.isChecked()', 'keep_settings=not page.keep.isChecked()')]),
     ('skip-final-busy-check', [test('ui', 'confirmation_rechecks_if_client_starts')], [
