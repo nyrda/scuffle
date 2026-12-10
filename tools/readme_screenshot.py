@@ -24,7 +24,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from scuffle import catalog, discovery     # noqa: E402
 from scuffle.downloads import QUEUED, RUNNING, Job  # noqa: E402
-from scuffle.settings import Settings      # noqa: E402
 
 OUTPUT = Path(__file__).parent.parent / 'docs/screenshot.png'
 SIZE = (1180, 720)
@@ -38,14 +37,14 @@ INSTALLED = {      # client: (folder, size in bytes)
 
 
 def main() -> None:
-    Settings.save = lambda self: None
+    screens.disarm()
     fixture = screens.json.loads((Path(__file__).parent.parent / 'tests/fixtures/catalog-us.json').read_text())
     discovery.load = lambda cache, region: fixture | {'region': region, 'checked_at': DAY}
     application = QApplication(sys.argv)
     screens.ui.prepare(application)
     screens.ui.selfupdate.latest = lambda: None
     window = screens.ui.MainWindow()
-    window.check_updates = lambda: None
+    window.updates.check = lambda: None
     window.free_space = lambda: 1_240_000_000_000     # the same on every machine
     screens.fake_installed(window, 'wowf')      # an installation folder in the throwaway home
     window.settings.region = 'us'
@@ -57,7 +56,7 @@ def main() -> None:
     } if code in INSTALLED else None
     window.settings.last_played = {code: DAY for code in INSTALLED}
     window.on_storage({'stored': 250_900_000_000, 'clients': {code: size for code, (_, size) in INSTALLED.items()}})
-    login = screens.fake_login(window.vault(), 1)
+    login = screens.fake_login(window.accounts.vault(), 1)
     login.save_battle_tag('Adventurer#1234')
     login.save_accounts(1, [{'id': 11, 'name': 'ADVENTURER', 'region': 'US'}])
     # Classic Era updates in the bar below while Forever is ready to play.

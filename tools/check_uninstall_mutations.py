@@ -16,7 +16,8 @@ OUTPUT = ROOT / '.pytest_cache' / 'uninstall-mutations'
 LIB = 'src/scuffle/library.py'
 QUEUE = 'src/scuffle/downloads.py'
 APP = 'src/scuffle/ui/app.py'
-PAGES = 'src/scuffle/ui/pages.py'
+CLIENT_PAGE = 'src/scuffle/ui/pages/client.py'
+UNINSTALL_PAGE = 'src/scuffle/ui/pages/uninstall.py'
 
 
 def test(file, name, parameter=''):
@@ -47,10 +48,11 @@ MUTATIONS = [
     ('skip-cleanup', [REMOVAL, test('library', 'defers_cleanup_while_another_client_runs')], [
         replace(LIB, 'cleanup = self.cleanup(threshold=0.0)', 'cleanup = {}')]),
     ('skip-build-info', [REMOVAL], [
-        replace(LIB, '        self.write_build_info()\n        if client.exists():', '        if client.exists():')]),
+        replace(LIB, '        self.write_build_info()\n        self.uninstall_record.unlink()',
+                '        self.uninstall_record.unlink()')]),
     ('discard-shared-content', [REMOVAL], [
-        replace(LIB, '        for code in self.installed():\n            if self.pending(code):',
-                '        plans = []\n        for code in self.installed():\n            if self.pending(code):')]),
+        replace(LIB, "        live = self.state_dir / 'live.sqlite'\n",
+                "        plans = []\n        live = self.state_dir / 'live.sqlite'\n")]),
     ('discard-settings', [BACKUP + '[True]'], [
         replace(LIB, "if record['keep_settings'] and trash.exists():", 'if False and trash.exists():')]),
     ('ignore-delete-settings-choice', [BACKUP + '[False]'], [
@@ -63,7 +65,8 @@ MUTATIONS = [
     ('allow-download-job', [BUSY + '[job]'], [
         replace(LIB, 'if self.has_download_job(code):', 'if False:')]),
     ('skip-path-safety', [test('library', 'refuses_symlinks_without_touching_the_target'),
-                          test('library', 'refuses_unsafe_or_other_client_folder')], [
+                          test('library', 'refuses_unsafe_or_other_client_folder'),
+                          test('library', 'never_crosses_into_another_file_system')], [
         # Remove the cooperating checks as a unit, including the pre-existing
         # lock check. Leaving a second guard would produce an equivalent mutant.
         replace(LIB, '        self.reject_symlinks()\n', ''),
@@ -88,13 +91,13 @@ MUTATIONS = [
     ('lose-database-errors', [test('downloads', 'worker_reports_database_errors')], [
         replace(QUEUE, 'RuntimeError, sqlite3.Error) as failure:', 'RuntimeError) as failure:')]),
     ('show-menu-for-uninstalled-client', [MENU + '[none]'], [
-        replace(PAGES, 'self.folder_action, self.uninstall_action, self.menu_separator',
+        replace(CLIENT_PAGE, 'self.folder_action, self.uninstall_action, self.menu_separator',
                 'self.folder_action, self.menu_separator')]),
     ('enable-menu-while-busy', [MENU + f'[{p}]' for p in ['running', 'external_running', 'queued', 'paused', 'failed', 'pending']], [
         replace(APP, '    def uninstall_reason(self, code: str) -> str:\n',
                 "    def uninstall_reason(self, code: str) -> str:\n        return ''\n")]),
     ('unsafe-confirmation-default', [FLOW], [
-        replace(PAGES, 'self.keep.setChecked(True)', 'self.keep.setChecked(False)')]),
+        replace(UNINSTALL_PAGE, 'self.keep.setChecked(True)', 'self.keep.setChecked(False)')]),
     ('ignore-confirmed-choice', [FLOW], [
         replace(APP, 'keep_settings=page.keep.isChecked()', 'keep_settings=not page.keep.isChecked()')]),
     ('skip-final-busy-check', [test('ui', 'confirmation_rechecks_if_client_starts')], [
