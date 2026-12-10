@@ -25,16 +25,28 @@ os.environ['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + os.path.join(_home, 'no-
 from PySide6.QtWidgets import QApplication, QScrollArea
 
 from scuffle import discovery
-from scuffle.downloads import FAILED, PAUSED, QUEUED, RUNNING, Job, MoveTask
+from scuffle.downloads import FAILED, PAUSED, QUEUED, RUNNING, DownloadManager, Job, MoveTask
 from scuffle.settings import Settings
 from scuffle.ui import app as ui
+from scuffle.ui.games import Games
 
 SIZES = {'minimum': (900, 560), 'small': (960, 650), 'large': (1440, 900)}
 
 
+def disarm() -> None:
+    """Keep the window from acting by itself, so a picture shows only what was arranged for it."""
+    Settings.save = lambda self: None          # never write the user's settings
+    # The queue holds made-up jobs. Its worker would start the first one that waits as soon as
+    # anything wakes it, and download a client.
+    DownloadManager._run = lambda self: None
+    # No look at the machine's processes. A scan that lands between two pictures tells the queue
+    # about the made-up games, and the queue then changes the made-up jobs.
+    Games.running_now = lambda self: self.seen
+
+
 def main(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
-    Settings.save = lambda self: None          # never write the user's settings
+    disarm()
     fixture = json.loads((Path(__file__).parent.parent / 'tests/fixtures/catalog-us.json').read_text())
     discovery.load = lambda cache, region: fixture | {'region': region, 'checked_at': int(time.time())}
     application = QApplication(sys.argv)

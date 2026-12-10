@@ -24,7 +24,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from scuffle import catalog, discovery     # noqa: E402
 from scuffle.downloads import QUEUED, RUNNING, Job  # noqa: E402
-from scuffle.settings import Settings      # noqa: E402
 
 OUTPUT = Path(__file__).parent.parent / 'docs/screenshot.png'
 SIZE = (1180, 720)
@@ -38,7 +37,7 @@ INSTALLED = {      # client: (folder, size in bytes)
 
 
 def main() -> None:
-    Settings.save = lambda self: None
+    screens.disarm()
     fixture = screens.json.loads((Path(__file__).parent.parent / 'tests/fixtures/catalog-us.json').read_text())
     discovery.load = lambda cache, region: fixture | {'region': region, 'checked_at': DAY}
     application = QApplication(sys.argv)
