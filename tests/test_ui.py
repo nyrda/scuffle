@@ -282,6 +282,15 @@ def test_first_run_settings_save_before_a_folder_is_chosen(qt, window):
     assert saved.root == '' and saved.region == 'us' and saved.extra_clients == ['wowt']
 
 
+def test_settings_navigation_works_before_the_next_refresh(qt, window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    window.open_settings()
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Down)
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Down)
+    assert window.settings_page.browse.hasFocus()
+
+
 def test_escape_closes_settings_right_after_opening_them_from_the_sidebar(qt, window):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -3059,6 +3068,55 @@ def test_first_install_can_be_set_up_and_cancelled_from_the_keyboard(qt, window,
     assert window.client_list.hasFocus() and window.selected() == 'wow'
 
 
+def test_first_start_suggests_an_existing_library_after_losing_settings(qt, window, tmp_path, monkeypatch):
+    from scuffle.library import Library
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    (tmp_path / 'Games/Scuffle/.scuffle').mkdir(parents=True)   # no library identity
+    library = Library(tmp_path / 'Games/Scuffle 2')
+    library.create()
+    window.client_page.primary.click()
+    assert window.folder_page.path.text() == str(library.root)
+    window.folder_page.choose_button.click()
+    assert window.library.root == library.root and not window.downloads.jobs
+
+
+def test_recovering_a_library_keeps_import_open_for_the_other_clients(qt, window, tmp_path, monkeypatch):
+    from scuffle import imports
+    from scuffle.library import Library, atomic_json
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(imports, 'default_places', lambda: [])
+    monkeypatch.setattr(window.updates, 'check', lambda: None)
+    library = Library(tmp_path / 'Scuffle')
+    library.create()
+    atomic_json(library.client_dir('wow') / 'state.json', {
+        'product': 'wow', 'version': '1.0', 'region': 'eu', 'locale': 'enUS', 'folder': '_retail_',
+        'version_record': {'BuildConfig': 'ab', 'CDNConfig': 'cd', 'VersionsName': '1.0'},
+        'cdn_record': {'Path': 'test', 'Hosts': 'test'},
+    })
+    window.client_list.select('wow')
+    window.client_page.import_button.click()
+    window.folder_page.choose_button.click()
+    assert window.library.root == library.root
+    assert window.import_page.isVisible() and window.import_flow.reason('wow') == 'installed'
+
+
+def test_change_folder_follows_the_queue_while_the_error_is_visible(qt, window, tmp_path):
+    from scuffle.downloads import FAILED, PAUSED, Job
+    window.settings.root = str(tmp_path / 'full')
+    window.open_library()
+    window.client_list.select('wow')
+    job = Job('wow', 'install', status=FAILED, error='Not enough free space')
+    window.downloads.jobs.append(job)
+    window.on_job(job)
+    assert window.banner.action.isVisible()
+    other = Job('wowf', 'install', status=PAUSED)
+    window.downloads.jobs.append(other)
+    window.on_job(other)
+    assert window.banner.text.text() == job.error and not window.banner.action.isVisible()
+    window.downloads.remove(other.client)
+    assert window.banner.action.isVisible()
+
+
 def test_import_on_first_start_chooses_a_destination_then_a_source(qt, window, tmp_path, monkeypatch):
     from scuffle import imports
     monkeypatch.setattr(imports.Search, '__iter__', lambda self: iter([]))
@@ -3161,6 +3219,26 @@ def test_controller_press_reaches_the_window_once_and_releases_on_focus_loss(qt,
         assert window.folder_page.choose_button.hasFocus() and not window.library
         send((1, 1, 0))                               # B
         assert window.client_page.primary.hasFocus() and not window.library
+        window.open_settings('general')
+        page = window.settings_page
+        page.region.setFocus()
+        region = window.settings.region
+        send((32767, 2, 2), (0, 2, 2))                # D-pad down
+        assert page.locale.hasFocus() and window.settings.region == region
+        send((-32767, 2, 2), (0, 2, 2))
+        assert page.region.hasFocus()
+        send((0, 1, 1), (1, 1, 1), (0, 1, 1))
+        assert page.region.view().isVisible()
+        send((0, 1, 0), (1, 1, 0), (0, 1, 0))
+        assert not page.region.view().isVisible()
+        window.open_settings('downloads')
+        page.limit.setFocus()
+        limit = page.limit.value()
+        send((32767, 2, 2), (0, 2, 2))
+        assert page.workers.hasFocus() and page.limit.value() == limit
+        workers = page.workers.value()
+        send((32767, 2, 1), (0, 2, 1))
+        assert page.workers.value() == workers + 1
         window.hide()
         qt.processEvents()
         assert not pads.timer.isActive()

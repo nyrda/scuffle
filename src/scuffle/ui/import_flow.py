@@ -53,8 +53,8 @@ class ImportFlow(Part):
         if not window.library:
             window.setup_folder('import')
             return
-        if self.reason(code):
-            return
+        # A recovered library can already have the selected client. The page blocks
+        # that client individually so others can still be imported.
         self.search += 1
         number, exclude = self.search, window.library.root
         places = 'Program Files, Battle.net\'s records and local drives' if sys.platform == 'win32' else \

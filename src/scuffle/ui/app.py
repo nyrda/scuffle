@@ -834,6 +834,8 @@ class MainWindow(QMainWindow):
     def show_notice(self):
         message = self.messages.get(self.selected()) or self.messages.get('')
         if message:
+            if message[3] == self.change_install_folder and not self.can_change_install_folder():
+                message = message[:2]
             self.client_page.banner.show_message(*message)
         else:
             self.client_page.banner.hide()
@@ -898,6 +900,7 @@ class MainWindow(QMainWindow):
         self.settings_page.lock_folder(self.folder_lock())
         self.move_flow.update_button()
         self.stack.setCurrentWidget(self.settings_page)
+        self.update_tab_order()
         self.settings_page.close_button.setFocus()  # so Esc closes it at once
         self.settings_button.setChecked(True)
         self.client_list.set_active(False)
@@ -925,12 +928,18 @@ class MainWindow(QMainWindow):
         self.update_tab_order()
         self.folder_page.path.setFocus()
 
+    def can_change_install_folder(self):
+        return self.library is not None and not self.folder_lock() and not self.library.installed()
+
     def change_install_folder(self):
-        if not self.folder_lock() and not self.library.installed():
+        if self.can_change_install_folder():
             self.setup_folder('install')
+        else:
+            self.show_notice()
 
     def setup_folder(self, purpose: str):
-        self.folder_page.start(str(suggested_folder()), purpose)
+        folder = suggested_folder(reuse=self.library is None)
+        self.folder_page.start(str(folder), purpose)
         self.stack.setCurrentWidget(self.folder_page)
         self.client_list.set_active(False)
         self.update_tab_order()
@@ -1349,7 +1358,7 @@ class MainWindow(QMainWindow):
         if job.status == FAILED and self.downloads.job(job.client) is job:
             # The message shows on that client's own page, so it needs no name.
             # Dismiss also clears a failed download. Found damage stays until it is repaired.
-            change = job.kind == 'install' and not self.library.installed() and not self.folder_lock()
+            change = job.kind == 'install'
             self.notify(job.error, 'error' if job.kind == 'verify' else 'failure',
                         'Change folder' if change else '', self.change_install_folder if change else None,
                         client=job.client)

@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QWidget
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QMenu, QWidget
 
 from .bus import Part
 
@@ -182,6 +182,12 @@ class Gamepads(Part):
             target = popup if isinstance(popup, QMenu) else QApplication.focusWidget()
             if target is None or not (window.isAncestorOf(target) or popup and popup.window() == target.window()):
                 continue
+            # These fields save changes immediately. Navigate past them without editing.
+            if not popup and isinstance(target, (QComboBox, QAbstractSpinBox)):
+                if key in VERTICAL:
+                    key = Qt.Key_Tab if key == Qt.Key_Down else Qt.Key_Backtab
+                elif key in HORIZONTAL and isinstance(target, QAbstractSpinBox):
+                    key = Qt.Key_Up if key == Qt.Key_Right else Qt.Key_Down
             wayland = key == Qt.Key_Return and QApplication.platformName().startswith('wayland')
             if wayland:
                 QApplication.instance().installEventFilter(self)

@@ -7,6 +7,7 @@ from PySide6.QtCore import QDir, QEvent, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QFileSystemModel, QHBoxLayout, QLineEdit, QPushButton, QTreeView,
                                QVBoxLayout)
 
+from ...library import Library
 from ..style import SPACING
 from ..widgets import fixed, label
 from .base import GUTTER, PAGE_MARGINS, PRIMARY_HEIGHT, Page, column
@@ -20,9 +21,18 @@ def unused_folder(parent: Path) -> Path:
     return path
 
 
-def suggested_folder() -> Path:
-    games = Path.home() / 'Games'
-    return unused_folder(games if games.is_dir() else Path.home())
+def suggested_folder(*, reuse: bool = True) -> Path:
+    home = Path.home()
+    games = home / 'Games'
+    if reuse:
+        # A reinstall can lose the settings while leaving a complete library behind.
+        for parent in (games, home):
+            for path in sorted(parent.glob('Scuffle*')):
+                if path.name != 'Scuffle' and not path.name.removeprefix('Scuffle ').isdecimal():
+                    continue
+                if not path.is_symlink() and (path / '.scuffle').is_dir() and Library(path).exists():
+                    return path
+    return unused_folder(games if games.is_dir() else home)
 
 
 class FolderPage(Page):
@@ -126,7 +136,7 @@ class FolderPage(Page):
                     'folder moves there.')
         elif purpose == 'import':
             title = 'Where should Scuffle store its copy?'
-            note = 'Choose an empty folder for Scuffle. You’ll select the original installation next.'
+            note = 'Choose an empty folder or a Scuffle library. You’ll select the original installation next.'
         elif purpose == 'install':
             note = ('All clients share this folder. Choose an empty folder or one Scuffle already uses. '
                     'You’ll confirm the download next.')

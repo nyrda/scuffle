@@ -123,8 +123,10 @@ cache in `~/.cache/scuffle`.
 ## Controls
 
 Use the D-pad or left stick to move, **A** to confirm and **B** to go back.
-From the client list, press Right to focus the main action. The shoulder
-buttons move between controls, including out of text fields and folder trees.
+From the client list, press Right to focus the main action. In Settings, use
+Up and Down to move between controls, **A** to open a list and Left or Right
+to adjust a number. The shoulder buttons move between controls, including
+out of text fields and folder trees.
 On a keyboard, use the arrows, Enter, Escape and Tab or Shift+Tab.
 Scuffle accepts Linux joystick devices and Windows XInput controllers while
 its window is active.
