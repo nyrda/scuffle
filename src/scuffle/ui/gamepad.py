@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QMenu, QWidget
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QMenu, QToolButton
 
 from .bus import Part
 
@@ -19,6 +19,13 @@ BUTTONS = {0x130: Qt.Key_Return, 0x131: Qt.Key_Escape, 0x136: Qt.Key_Backtab, 0x
 HORIZONTAL = (Qt.Key_Left, Qt.Key_Right)
 VERTICAL = (Qt.Key_Up, Qt.Key_Down)
 AXES = {0: HORIZONTAL, 1: VERTICAL, 16: HORIZONTAL, 17: VERTICAL}  # left stick and D-pad
+
+
+def axis_key(value, directions, previous):
+    # A little hysteresis keeps a thumb resting near the threshold from repeating.
+    if abs(value) >= 18000:
+        return directions[value > 0]
+    return previous if abs(value) > 10000 else None
 
 
 class Joystick:
@@ -38,21 +45,24 @@ class Joystick:
     def close(self):
         os.close(self.fd)
 
+    def events(self):
+        while True:
+            try:
+                data = os.read(self.fd, 8 * 64)
+            except BlockingIOError:
+                return
+            if not data:
+                return
+            yield from struct.iter_unpack('=IhBB', data)
+
     def presses(self):
-        try:
-            data = os.read(self.fd, 8 * 64)
-        except BlockingIOError:
-            return
-        for _, value, kind, index in struct.iter_unpack('=IhBB', data):
+        for _, value, kind, index in self.events():
             control = kind & 0x7f, index
             previous = self.held.get(control)
             if control[0] == 1:
                 key = BUTTONS.get(self.buttons[index]) if value else None
             elif control[0] == 2 and index < len(self.axes) and self.axes[index] in AXES:
-                # A little hysteresis keeps a thumb resting near the threshold from repeating.
-                if 10000 < abs(value) < 18000:
-                    continue
-                key = abs(value) >= 18000 and AXES[self.axes[index]][value > 0]
+                key = axis_key(value, AXES[self.axes[index]], previous)
             else:
                 continue
             self.held[control] = key
@@ -123,11 +133,13 @@ class WindowsPads:
                 continue
             _, flags, _, _, x, y, _, _ = struct.unpack('=IHBBhhhh', self.state.raw)
             keys = {key for bit, key in self.buttons.items() if flags & bit}
-            for value, directions in ((x, HORIZONTAL), (-y, VERTICAL)):
-                if abs(value) >= 18000:
-                    keys.add(directions[value > 0])
-            yield from keys - self.pads.get(slot, keys)
-            self.pads[slot] = keys
+            previous, old_x, old_y = self.pads.get(slot, (None, None, None))
+            horizontal = axis_key(x, HORIZONTAL, old_x)
+            vertical = axis_key(-y, VERTICAL, old_y)
+            keys.update(key for key in (horizontal, vertical) if key)
+            self.pads[slot] = keys, horizontal, vertical
+            if previous is not None:
+                yield from keys - previous
 
 
 class Gamepads(Part):
@@ -139,6 +151,8 @@ class Gamepads(Part):
             self.devices = WindowsPads() if sys.platform == 'win32' else LinuxPads()
         except OSError:   # XInput unavailable
             return
+        self.confirming = None
+        window.accounts.menu_opening.connect(self.account_menu)
         window.installEventFilter(self)
         QApplication.instance().focusWindowChanged.connect(self.focus_changed)
         self.focus_changed()
@@ -147,15 +161,21 @@ class Gamepads(Part):
     def eventFilter(self, widget, event):
         if widget is self.window and event.type() == QEvent.Hide:
             self.stop()
-        elif event.type() == QEvent.Show and isinstance(widget, QWidget) and widget.windowType() == Qt.Popup:
+        elif widget is not self.window and event.type() == QEvent.Show:
+            widget.removeEventFilter(self)
             # Wayland cannot grab a popup without a mouse or keyboard input serial. Use
             # Qt's non-grabbing surface for this press. The widget stays a normal popup.
             if handle := widget.windowHandle():
                 handle.setFlags(Qt.ToolTip | Qt.FramelessWindowHint)
         return False
 
+    def account_menu(self, menu):
+        # The account buttons create their menus inside the click handler.
+        if self.confirming is menu.parentWidget():
+            menu.installEventFilter(self)
+
     def end_press(self):
-        QApplication.instance().removeEventFilter(self)
+        self.confirming = None
 
     def stop(self):
         self.timer.stop()
@@ -190,7 +210,14 @@ class Gamepads(Part):
                     key = Qt.Key_Up if key == Qt.Key_Right else Qt.Key_Down
             wayland = key == Qt.Key_Return and QApplication.platformName().startswith('wayland')
             if wayland:
-                QApplication.instance().installEventFilter(self)
+                # A global Python filter can crash on Qt WebEngine's native objects.
+                # Watch only the popup this control is about to show.
+                if isinstance(target, QComboBox):
+                    target.view().window().installEventFilter(self)
+                elif isinstance(target, QToolButton) and target.menu():
+                    target.menu().installEventFilter(self)
+                else:
+                    self.confirming = target
             if key == Qt.Key_Return and isinstance(target, QComboBox):
                 target.showPopup()
             else:

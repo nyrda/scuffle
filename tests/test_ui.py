@@ -625,6 +625,22 @@ def test_with_every_client_hidden_the_list_points_to_the_settings(qt, window):
     assert list(window.client_list.rows) == ['wow'] and not window.client_list.empty.isVisibleTo(window)
 
 
+def test_right_and_keypad_enter_reach_show_clients_with_an_empty_list(qt, window, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from scuffle import catalog
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    window.settings.hidden_clients = [c.code for c in catalog.clients()]
+    window.populate()
+    window.refresh()
+    window.client_list.setFocus()
+    QTest.keyClick(window.client_list, Qt.Key_Right)
+    assert window.client_page.empty_button.hasFocus()
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Enter, Qt.KeypadModifier)
+    assert window.settings_page.isVisible() and window.settings_page.section == 'clients'
+
+
 def test_other_public_clients_stay_collapsed_until_they_are_shown(qt, window):
     import json
     from pathlib import Path
@@ -1963,6 +1979,28 @@ def test_import_finds_an_installation_and_queues_seeded_installs_for_the_chosen_
     assert window.stack.currentWidget() is window.client_page
 
 
+def test_arrows_select_another_found_installation_and_leave_the_group(qt, window, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from scuffle.imports import Found
+    page = window.import_page
+    page.start('wow', '')
+    window.stack.setCurrentWidget(page)
+    for name in ['First', 'Second']:
+        page.add(Found(path=tmp_path / name, clients={'wow': '_retail_'}))
+    window.refresh()
+    qt.processEvents()
+    first, second = page.group.buttons()
+    first.setFocus()
+    QTest.keyClick(first, Qt.Key_Down)
+    assert second.hasFocus() and page.selected().path == tmp_path / 'Second'
+    QTest.keyClick(second, Qt.Key_Up)
+    assert first.hasFocus() and page.selected().path == tmp_path / 'First'
+    QTest.keyClick(first, Qt.Key_Down)
+    QTest.keyClick(second, Qt.Key_Down)
+    assert page.choose.hasFocus()
+
+
 def test_import_from_a_chosen_folder_explains_a_folder_without_an_installation(qt, window, tmp_path, monkeypatch):
     import time
     from scuffle import imports
@@ -2207,6 +2245,21 @@ def wait_for(qt, condition, seconds=10):
         qt.processEvents()
         time.sleep(0.01)
     return condition()
+
+
+def test_cancelling_a_move_preview_returns_focus_to_move(qt, window, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    window.library.create()
+    window.open_settings()
+    window.settings_page.move_button.click()
+    window.folder_page.path.setText(str(tmp_path / 'other'))
+    window.folder_page.choose_button.click()
+    assert window.move_page.isVisible()
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Escape)
+    assert window.settings_page.move_button.hasFocus()
 
 
 def test_move_takes_the_installation_to_the_chosen_folder_and_the_window_follows(qt, window, tmp_path):
@@ -2959,6 +3012,25 @@ def test_launch_settings_warns_when_no_proton_is_found_or_chosen_is_missing(qt, 
     assert build.name in section.proton.currentText() and section.proton.currentData() == ''
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='Proton is only used on Linux')
+def test_opening_launch_settings_retires_a_resolved_proton_notice(qt, window, tmp_path, monkeypatch):
+    from scuffle import launch
+    from scuffle.ui import launch_options
+    from scuffle.runtime import proton
+
+    found = []
+    for module in (launch, launch_options, proton):
+        monkeypatch.setattr(module, 'find_protons', lambda: found)
+    window.clear_notice('')
+    window.collect_startup_notices()
+    window.next_startup_notice()
+    assert window.banner.action.text() == 'Launch settings'
+    found.append(proton.Proton('Proton', tmp_path / 'Proton'))
+    window.open_settings('launch')
+    window.settings_page.close_button.click()
+    assert '' not in window.messages
+
+
 def test_banner_action_runs_its_own_callback_when_another_startup_notice_waits(qt, window):
     ran = []
     window.startup_notices = [
@@ -3212,7 +3284,7 @@ def test_controller_press_reaches_the_window_once_and_releases_on_focus_loss(qt,
 
         send((1, 0x81, 1), (0, 1, 1), (8000, 2, 0))   # A held on activation and stick drift
         assert window.client_list.hasFocus()
-        send((32767, 2, 1), (0, 2, 1))                # D-pad right
+        send(*([(0, 2, 0)] * 64), (32767, 2, 1), (0, 2, 1))  # right after a full read
         assert window.client_page.primary.hasFocus()
         send((1, 1, 1))
         send((1, 1, 1))                               # no second confirm while held
@@ -3246,6 +3318,48 @@ def test_controller_press_reaches_the_window_once_and_releases_on_focus_loss(qt,
             writer.write(b'x')
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='Wayland')
+def test_controller_confirms_without_filtering_webengine_events(qt, window, monkeypatch):
+    from PySide6.QtCore import Qt, QTimer
+    from scuffle.ui.gamepad import Gamepads
+    # Qt WebEngine owns native objects a Python application-wide filter cannot wrap.
+    # Catch such a filter at registration, before it could crash this test process.
+    filters = []
+    monkeypatch.setattr(qt, 'installEventFilter', filters.append)
+    monkeypatch.setattr(QApplication, 'platformName', staticmethod(lambda: 'wayland'))
+    pads = Gamepads(window)
+    pads.timer.stop()
+
+    def press(key):
+        monkeypatch.setattr(pads.devices, 'presses', lambda: [key])
+        pads.poll()
+        qt.processEvents()
+        assert not filters
+
+    window.client_page.primary.setFocus()
+    press(Qt.Key_Return)
+    assert window.folder_page.isVisible()
+    press(Qt.Key_Escape)
+    assert window.client_page.isVisible()
+    menu = window.client_page.more.menu()
+    window.client_page.more.setFocus()
+    shown = []
+
+    def dismiss():
+        shown.append(menu.isVisible())
+        menu.close()
+
+    menu.aboutToShow.connect(lambda: QTimer.singleShot(0, dismiss))
+    press(Qt.Key_Return)
+    assert wait_for(qt, lambda: shown) and shown == [True]
+    window.open_settings()
+    window.settings_page.region.setFocus()
+    press(Qt.Key_Return)
+    assert window.settings_page.region.view().isVisible()
+    press(Qt.Key_Escape)
+    assert not window.settings_page.region.view().isVisible()
+
+
 def test_xinput_only_the_transition_to_pressed_counts(qt, monkeypatch):
     import ctypes
     import struct
@@ -3269,6 +3383,10 @@ def test_xinput_only_the_transition_to_pressed_counts(qt, monkeypatch):
     device.buttons = 0
     device.x = 28000
     assert list(pads.presses()) == [Qt.Key_Right]
+    device.x = 17000
+    assert not list(pads.presses())
+    device.x = 19000
+    assert not list(pads.presses())        # drift near the threshold is not another press
     device.buttons = 0x1000
     assert list(pads.presses()) == [Qt.Key_Return]
     assert not list(pads.presses())

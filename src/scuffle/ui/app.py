@@ -311,7 +311,7 @@ class MainWindow(QMainWindow):
         self.options_page.closed.connect(self.show_client_page)
         self.build_settings_page()
         self.move_page = MovePage()
-        self.move_page.cancelled.connect(lambda: self.stack.setCurrentWidget(self.settings_page))
+        self.move_page.cancelled.connect(self.return_to_settings)
         self.move_page.confirmed.connect(self.move_flow.confirm)
         self.sign_in_page = SignInPage()
         self.sign_in_page.finished.connect(self.accounts.on_sign_in_finished)
@@ -894,6 +894,7 @@ class MainWindow(QMainWindow):
         self.settings_page.show_catalog_state(self.catalog_refresh.state, self.catalog_refresh.checked_at())
         self.settings_page.set_tray_available(self.background.tray.available())
         self.settings_page.load(self.settings, *self.kept_split())
+        self.proton_checked()
         self.settings_page.show_start_at_sign_in(shortcuts.starts_at_sign_in())
         if section:
             self.settings_page.show_section(section)
@@ -1010,10 +1011,12 @@ class MainWindow(QMainWindow):
             self.downloads.enqueue(code, 'repair' if job.status == FAILED and job.kind == 'verify' else job.kind)
 
     def primary_action(self):
+        code = self.selected()
+        if not code:
+            return
         if not self.library:
             self.setup_folder('install')
             return
-        code = self.selected()
         job = self.downloads.job(code)
         if self.games.is_running(code):
             # The click's own modifiers. By the time the click is handled, Shift can be up again,
@@ -1381,6 +1384,7 @@ class MainWindow(QMainWindow):
     # Settings and diagnostics
 
     def on_settings_saved(self):
+        self.proton_checked()
         self.sync_game_downloads()
         self.updates.follow_settings()
         if self.downloads:
