@@ -12,6 +12,19 @@ from ..widgets import fixed, label
 from .base import GUTTER, PAGE_MARGINS, PRIMARY_HEIGHT, Page, column
 
 
+def unused_folder(parent: Path) -> Path:
+    path, number = parent / 'Scuffle', 1
+    while path.exists() or path.is_symlink():
+        number += 1
+        path = parent / f'Scuffle {number}'
+    return path
+
+
+def suggested_folder() -> Path:
+    games = Path.home() / 'Games'
+    return unused_folder(games if games.is_dir() else Path.home())
+
+
 class FolderPage(Page):
     """Choose a folder inside the window. Tiling compositors place dialogs unpredictably.
 
@@ -36,7 +49,7 @@ class FolderPage(Page):
         self.fixed_top(page)
         outer.setSpacing(10)
         self._target = ''
-        self.purpose = 'choose'           # or 'move', for the place a move takes the installation to
+        self.purpose = 'choose'
         self.choose_texts = (title, note)       # what start() shows when not moving
         self.title_label = label(title, 'pagetitle')
         self.note = label(note, 'muted', wrap=True)
@@ -46,7 +59,7 @@ class FolderPage(Page):
         self.path.setPlaceholderText('Type a path and press Enter, or pick a folder below')
         self.path.returnPressed.connect(self.go_to_typed)
         self.path.textEdited.connect(self._release)     # a path being typed is never replaced
-        self.path.textEdited.connect(lambda _: self.say(''))   # an old complaint no longer applies
+        self.path.textChanged.connect(lambda _: self.say(''))   # an old complaint no longer applies
         outer.addWidget(self.path)
         outer.addWidget(self.build_tree(), 1)
         self.problem = label('', 'small', wrap=True)
@@ -73,6 +86,8 @@ class FolderPage(Page):
         self.tree.setHeaderHidden(True)
         self.tree.setObjectName('folders')
         self.tree.pressed.connect(self._release)
+        # A proposed new folder highlights its parent. Clicking that same row chooses the parent.
+        self.tree.clicked.connect(lambda index: self.path.setText(self.model.filePath(index)))
         self.tree.verticalScrollBar().sliderPressed.connect(self._release)
         self.tree.viewport().installEventFilter(self)
         self.tree.installEventFilter(self)
@@ -83,11 +98,11 @@ class FolderPage(Page):
     def build_buttons(self) -> QHBoxLayout:
         buttons = QHBoxLayout()
         buttons.setSpacing(SPACING)
-        create = QPushButton('New folder')
+        self.create = create = QPushButton('New folder')
         create.setFixedHeight(PRIMARY_HEIGHT)
         create.clicked.connect(self.new_folder)
         create.setVisible(not self.existing_only)
-        cancel = QPushButton('Cancel')
+        self.cancel = cancel = QPushButton('Cancel')
         cancel.setFixedSize(96, PRIMARY_HEIGHT)          # level with Use this folder
         cancel.clicked.connect(self.cancelled.emit)
         self.choose_button = choose = QPushButton('Use this folder')
@@ -99,14 +114,25 @@ class FolderPage(Page):
         buttons.addWidget(choose)
         return buttons
 
+    def focus_chain(self):
+        return [self.path, self.tree, self.create, self.cancel, self.choose_button]
+
     def start(self, folder: str, purpose: str = 'choose'):
         self.purpose = purpose
-        moving = purpose == 'move'
         title, note = self.choose_texts
-        self.title_label.setText('Choose where to move the installation' if moving else title)
-        self.note.setText('Pick an empty folder, or create one with New folder. Everything in the installation '
-                          'folder moves there.' if moving else note)
-        self.choose_button.setText('Move here' if moving else 'Use this folder')
+        if purpose == 'move':
+            title = 'Choose where to move the installation'
+            note = ('Pick an empty folder, or create one with New folder. Everything in the installation '
+                    'folder moves there.')
+        elif purpose == 'import':
+            title = 'Where should Scuffle store its copy?'
+            note = 'Choose an empty folder for Scuffle. You’ll select the original installation next.'
+        elif purpose == 'install':
+            note = ('All clients share this folder. Choose an empty folder or one Scuffle already uses. '
+                    'You’ll confirm the download next.')
+        self.title_label.setText(title)
+        self.note.setText(note)
+        self.choose_button.setText('Move here' if purpose == 'move' else 'Use this folder')
         self.say('')
         self.show_path(Path(folder).expanduser())
 
@@ -152,19 +178,20 @@ class FolderPage(Page):
         if self.existing_only:
             return
         parent = Path(self.path.text()).expanduser()
-        if not parent.is_dir():
+        if parent.is_dir():
+            path = unused_folder(parent)
+        elif parent.is_absolute() and not parent.exists() and parent.parent.is_dir():
+            path = parent       # create the proposed folder itself
+        else:
             self.say('Choose an existing folder to create the new one in.')
             return
-        name, n = 'Scuffle', 1
-        while (parent / name).exists():
-            n += 1
-            name = f'Scuffle {n}'
         try:
-            (parent / name).mkdir()
+            path.mkdir()
         except OSError as error:
             self.say(f'Could not create the folder: {error.strerror}')
             return
-        self.show_path(parent / name)
+        self.say('')
+        self.show_path(path)
 
     def choose(self):
         path = Path(self.path.text()).expanduser()

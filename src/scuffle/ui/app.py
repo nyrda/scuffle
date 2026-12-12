@@ -28,11 +28,14 @@ from .background import Background
 from .bus import Bus, post
 from .catalog_refresh import CatalogRefresh
 from .client_options import ClientOptionsPage, summary as options_summary
+from .gamepad import Gamepads
 from .games import Games
 from .import_flow import ImportFlow
 from .move_flow import MoveFlow, recover as recover_move
+from .navigation import Navigation
 from .notifications import Notifier
 from .pages import ClientPage, FolderPage, ImportPage, MovePage, QueuePage, SettingsPage, SignInPage, UninstallPage
+from .pages.folder import suggested_folder
 from .self_update import SelfUpdate
 from .start_requests import StartRequests
 from .style import SPACING, capsule_image, dark_palette, make_images, png, size_text, stylesheet, tile_image
@@ -97,6 +100,7 @@ class MainWindow(QMainWindow):
         self.bus = Bus()
         self.connect_bus()
         self.self_update = SelfUpdate(self)
+        self.navigation = Navigation(self)
         self.import_flow = ImportFlow(self)
         self.move_flow = MoveFlow(self)
         self.accounts = Accounts(self)
@@ -157,15 +161,21 @@ class MainWindow(QMainWindow):
             # First, since the file is rewritten without them on the next save.
             self.startup_notices.append((lambda: True, f'Some saved launch options were invalid and were '
                                          f'removed. {self.settings.problems[0]}', 'info'))
-        if not self.library:
-            self.startup_notices.append((
-                lambda: not self.library, 'Choose an installation folder before installing a client.', 'info',
-                'Choose folder', lambda: (self.open_settings(), self.open_folder_picker(str(Path.home())))))
         if not system.WINDOWS and not self.unseen and not self.has_proton():
             self.startup_notices.append((
                 lambda: not self.has_proton(),
-                'No Proton build was found. Install Proton in Steam or GE-Proton with ProtonUp-Qt or ProtonPlus.',
-                'info', 'Launch settings', lambda: self.open_settings('launch')))
+                'You can install games now. To play, install Proton in Steam or GE-Proton with ProtonUp-Qt.',
+                'info', 'Launch settings', self.open_proton_settings))
+
+    def open_proton_settings(self):
+        self.open_settings('launch')
+
+    def proton_checked(self):
+        notice = self.messages.get('')
+        if notice and notice[3] == self.open_proton_settings and self.has_proton():
+            self.messages.pop('')
+            self.show_notice()
+            self.next_startup_notice()
 
     def start_timers(self) -> None:
         self.refresh_timer = QTimer(self)
@@ -309,7 +319,7 @@ class MainWindow(QMainWindow):
         self.sign_in_page.browser_chosen.connect(self.accounts.set_sign_in_browser)
         self.folder_page = FolderPage()
         self.folder_page.chosen.connect(self.on_folder_chosen)
-        self.folder_page.cancelled.connect(lambda: self.stack.setCurrentWidget(self.settings_page))
+        self.folder_page.cancelled.connect(self.cancel_folder_picker)
         self.build_queue_page()
         for page in [self.client_page, self.settings_page, self.sign_in_page, self.folder_page, self.queue_page,
                      self.options_page, self.uninstall_page, self.import_page, self.import_folder_page, self.move_page]:
@@ -343,7 +353,7 @@ class MainWindow(QMainWindow):
             'Choose the installation to import', 'Pick the World of Warcraft folder, such as the one Battle.net '
             'installed, or a folder above it. Scuffle only reads it.', existing_only=True)
         self.import_folder_page.chosen.connect(self.import_flow.on_folder_chosen)
-        self.import_folder_page.cancelled.connect(lambda: self.stack.setCurrentWidget(self.import_page))
+        self.import_folder_page.cancelled.connect(self.import_flow.return_to_import)
 
     def build_settings_page(self) -> None:
         self.settings_page = page = SettingsPage()
@@ -353,6 +363,8 @@ class MainWindow(QMainWindow):
         page.self_update_skipped.connect(self.self_update.skip)
         page.recheck_catalog.connect(lambda: self.catalog_refresh.discover(force=True))
         page.closed.connect(self.show_client_page)
+        if page.launch:
+            page.launch.recheck.clicked.connect(self.proton_checked)
         page.choose_folder.connect(self.open_folder_picker)
         page.copy_diagnostics.connect(self.collect_diagnostics)
         page.move_folder.connect(self.move_flow.open_picker)
@@ -557,6 +569,8 @@ class MainWindow(QMainWindow):
         key = tuple(id(widget) for widget in chain)
         if key != self._tab_order:
             self._tab_order = key
+            for widget in chain:
+                widget.installEventFilter(self.navigation)
             for first, second in zip(chain, chain[1:]):
                 QWidget.setTabOrder(first, second)
 
@@ -581,7 +595,7 @@ class MainWindow(QMainWindow):
         had_primary = self.client_page.primary.hasFocus()
         self.client_page.show_client(
             client, status=status, tone_name=tone_name, primary=primary,
-            primary_enabled=bool(self.library) and not now.removing and primary != 'Queued'
+            primary_enabled=not now.removing and primary != 'Queued'
                             and ((now.force or code not in self.games.closing) if now.running
                                  else not launching and not now.moving),
             primary_tip=self.primary_tip(code),
@@ -624,7 +638,7 @@ class MainWindow(QMainWindow):
             phase = self.phases[code]
             return 'Running' if phase == 'Running' else phase.split(' for ')[0].split(' · ')[0] + '…'
         if not now.state:
-            return 'Install'
+            return 'Install' if self.library else 'Choose folder…'
         if self.updates.behind.get(code) and not now.playable:
             return 'Update'
         # Play signs in first when there is no session, so the button says so.
@@ -653,7 +667,10 @@ class MainWindow(QMainWindow):
         if not now.state and not now.job and self.library and self.library.installed():
             hint = 'Content the installed clients already have is not downloaded again.'
         if not now.state and not now.job:
-            hint = (hint + ' Installed with Battle.net already? Import… in the ⋯ menu copies it from there.').strip()
+            if not self.library:
+                hint = 'Choose a folder to install the game, or import a copy of an existing installation.'
+            else:
+                hint = (hint + ' Already have the game? Import… copies it without changing the original.').strip()
         if client.test:
             hint = (hint + ' Test clients connect to Blizzard\'s test realms, which need account access.').strip()
         elif client.optional:
@@ -680,7 +697,9 @@ class MainWindow(QMainWindow):
         reason = self.uninstall_reason(now.code)
         page.uninstall_action.setEnabled(bool(now.state) and not reason)
         page.uninstall_action.setToolTip(reason)
-        page.import_action.setEnabled(not self.import_flow.reason(now.code))
+        can_import = not self.library or not self.import_flow.reason(now.code)
+        page.import_action.setEnabled(can_import)
+        page.import_button.setVisible(can_import and (not now.job or now.job.status == DONE))
 
     def mark_secondary(self, secondary: bool) -> None:
         button = self.client_page.primary
@@ -707,7 +726,7 @@ class MainWindow(QMainWindow):
 
     def primary_tip(self, code: str) -> str:
         if not self.library:
-            return 'Choose an installation folder in Settings first.'
+            return 'Choose where Scuffle will store all clients.'
         if self.moving() and not self.games.is_running(code):
             return 'Scuffle is moving the installation folder. Games and downloads start once it is done.'
         if self.games.is_running(code):
@@ -903,13 +922,52 @@ class MainWindow(QMainWindow):
     def open_folder_picker(self, folder: str):
         self.folder_page.start(folder)
         self.stack.setCurrentWidget(self.folder_page)
+        self.update_tab_order()
+        self.folder_page.path.setFocus()
+
+    def change_install_folder(self):
+        if not self.folder_lock() and not self.library.installed():
+            self.setup_folder('install')
+
+    def setup_folder(self, purpose: str):
+        self.folder_page.start(str(suggested_folder()), purpose)
+        self.stack.setCurrentWidget(self.folder_page)
+        self.client_list.set_active(False)
+        self.update_tab_order()
+        self.folder_page.choose_button.setFocus()
+
+    def cancel_folder_picker(self):
+        if self.folder_page.purpose in {'install', 'import'}:
+            self.show_client_page()
+            page = self.client_page
+            (page.import_button if self.folder_page.purpose == 'import' else page.primary).setFocus()
+        else:
+            self.return_to_settings()
+
+    def return_to_settings(self):
+        page = self.settings_page
+        self.stack.setCurrentWidget(page)
+        self.update_tab_order()
+        (page.move_button if self.folder_page.purpose == 'move' else page.browse).setFocus()
 
     def on_folder_chosen(self, folder: str):
         if self.folder_page.purpose == 'move':
             self.move_flow.open_page(folder)
             return
+        if self.folder_page.purpose in {'install', 'import'}:
+            if self.folder_lock():
+                self.folder_page.say(self.folder_lock())
+                return
+            self.settings.root = folder
+            self.settings.save()
+            self.on_settings_saved()
+            self.show_client_page()
+            self.client_page.primary.setFocus()
+            if self.folder_page.purpose == 'import':
+                self.import_flow.open()
+            return
         self.settings_page.set_root(folder)
-        self.stack.setCurrentWidget(self.settings_page)
+        self.return_to_settings()
 
     def open_queue(self):
         if self.stack.currentWidget() is self.sign_in_page:
@@ -943,6 +1001,9 @@ class MainWindow(QMainWindow):
             self.downloads.enqueue(code, 'repair' if job.status == FAILED and job.kind == 'verify' else job.kind)
 
     def primary_action(self):
+        if not self.library:
+            self.setup_folder('install')
+            return
         code = self.selected()
         job = self.downloads.job(code)
         if self.games.is_running(code):
@@ -1285,10 +1346,13 @@ class MainWindow(QMainWindow):
             self.notify(message, 'info', client=job.client if job.client in self.client_list.rows else '')
         if job.status == DONE and job.kind == 'install' and 'settings' in job.result:
             self.notify(self.settings_copied(job.result['settings']), 'info', client=job.client)
-        if job.status == FAILED:
+        if job.status == FAILED and self.downloads.job(job.client) is job:
             # The message shows on that client's own page, so it needs no name.
             # Dismiss also clears a failed download. Found damage stays until it is repaired.
-            self.notify(job.error, 'error' if job.kind == 'verify' else 'failure', client=job.client)
+            change = job.kind == 'install' and not self.library.installed() and not self.folder_lock()
+            self.notify(job.error, 'error' if job.kind == 'verify' else 'failure',
+                        'Change folder' if change else '', self.change_install_folder if change else None,
+                        client=job.client)
         self.refresh()
 
     @staticmethod
@@ -1316,12 +1380,16 @@ class MainWindow(QMainWindow):
         changed = self.settings.root and (not self.library or Path(self.settings.root).resolve() != self.library.root)
         # The folder is locked while downloads exist, so a change always applies at once.
         if changed and not self.folder_lock():
+            if self.downloads:
+                for job in self.downloads.jobs:
+                    message = self.messages.get(job.client)
+                    if job.status == FAILED and message and message[0] == job.error:
+                        self.messages.pop(job.client)
             self.open_library()
+            self.storage = {}
+            self.populate()
+            self.show_notice()
             self.measure_storage()
-            current = self.messages.get('')
-            if current and current[0] == 'Choose an installation folder before installing a client.':
-                self.clear_notice('')
-                self.next_startup_notice()
         self.catalog_refresh.follow_region()
         self.updates.check_if_changed()
 
@@ -1520,6 +1588,7 @@ def main(request: dict | None = None, *, tray: bool = False):
     application.setWindowIcon(QIcon(str(Path(__file__).with_name('icon.svg'))))
     prepare(application)
     window = MainWindow(unseen=request is not None)
+    window.gamepads = Gamepads(window)
     window.start_requests.serve(owner)
     close_on_signals(window)
     if request:

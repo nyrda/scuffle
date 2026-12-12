@@ -48,7 +48,12 @@ class ImportFlow(Part):
     def open(self):
         window = self.window
         code = window.selected()
-        if not code or self.reason(code) or window.stack.currentWidget() is window.sign_in_page:
+        if not code or window.stack.currentWidget() is window.sign_in_page:
+            return
+        if not window.library:
+            window.setup_folder('import')
+            return
+        if self.reason(code):
             return
         self.search += 1
         number, exclude = self.search, window.library.root
@@ -58,6 +63,7 @@ class ImportFlow(Part):
         self.searching = True
         window.stack.setCurrentWidget(window.import_page)
         window.client_list.set_active(False)
+        window.import_page.choose.setFocus()
         window.refresh()
 
         def work():
@@ -104,10 +110,18 @@ class ImportFlow(Part):
         # Home, not the found installation's folder, whose drive the window must not wait for.
         window.import_folder_page.start(str(Path.home()))
         window.stack.setCurrentWidget(window.import_folder_page)
+        window.update_tab_order()
+        window.import_folder_page.tree.setFocus()
+
+    def return_to_import(self):
+        window = self.window
+        window.stack.setCurrentWidget(window.import_page)
+        window.update_tab_order()
+        window.import_page.choose.setFocus()
 
     def on_folder_chosen(self, folder: str):
         window = self.window
-        window.stack.setCurrentWidget(window.import_page)
+        self.return_to_import()
         window.import_page.set_reason('')
         self.stop()
         number, exclude = self.search, window.library.root

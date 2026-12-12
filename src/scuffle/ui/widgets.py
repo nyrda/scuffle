@@ -374,7 +374,9 @@ class Banner(QFrame):
 
     def _run(self):
         callback = self._callback
-        self._dismiss()
+        # A failed job stays retryable if the user backs out of changing folders.
+        if self.property('kind') != 'failure':
+            self._dismiss()
         if callback:
             callback()
 

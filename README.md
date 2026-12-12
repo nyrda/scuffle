@@ -97,22 +97,37 @@ Nix installs are only notified, since the package manager owns the files.
 
 ## First start and importing
 
-Choose an installation folder in **Settings › General**. Scuffle owns that
-folder and does not share one with Battle.net. **Move…** relocates it later,
-including across drives.
+Select a client and press **Choose folder…**. Accept the suggested folder
+or pick an empty one, then press **Install** to start the download. All clients
+share this folder. You can point Scuffle at a folder it already manages or use
+**Settings › General › Move…** to move an installation to another drive.
 
-If you already have World of Warcraft installed, choose **Import…** in a
-client's **⋯** menu instead of **Install**. Scuffle searches Wine, Lutris,
-Bottles, Steam and Windows folders, copies content that matches the live build
-without downloading it again, optionally copies `WTF` and `Interface`, and
-leaves your Battle.net folder untouched so you can try Scuffle alongside it.
+If you already have World of Warcraft installed, choose **Import…**. On first
+use, choose where Scuffle should keep its copy, then select the original
+installation and the clients to copy. You need free space for both copies.
+Scuffle searches Wine, Lutris, Bottles, Steam and Windows folders. It reuses
+content that matches the live build and can copy your `WTF` and `Interface`
+folders. Your Battle.net installation stays untouched.
 
-On Linux, Scuffle finds Proton builds in Steam (native, Flatpak and Snap,
+On Linux you can install the game before installing Proton. Scuffle uses the
+newest installed build by default. To pick a build or check for a new one,
+open **Settings › Launch** and use the Proton list or **Check again**.
+
+Scuffle finds Proton builds in Steam (native, Flatpak and Snap,
 including extra Steam libraries and `STEAM_EXTRA_COMPAT_TOOLS_PATHS`), Heroic,
 Lutris, Bottles (Proton runners) and `~/.local/share/umu/compatibilitytools`,
 and shares one Wine prefix in `~/.local/share/scuffle/prefix`. Scuffle keeps
 settings in `~/.config/scuffle`, data and logs in `~/.local/share/scuffle`, and
 cache in `~/.cache/scuffle`.
+
+## Controls
+
+Use the D-pad or left stick to move, **A** to confirm and **B** to go back.
+From the client list, press Right to focus the main action. The shoulder
+buttons move between controls, including out of text fields and folder trees.
+On a keyboard, use the arrows, Enter, Escape and Tab or Shift+Tab.
+Scuffle accepts Linux joystick devices and Windows XInput controllers while
+its window is active.
 
 ## Features
 

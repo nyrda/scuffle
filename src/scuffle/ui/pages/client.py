@@ -76,7 +76,7 @@ def faded(color: str, alpha: int, lighter: bool = False) -> QColor:
 
 
 class ClientPage(Page):
-    PRIMARY_LABELS = ['Play', 'Sign in and play', 'Install', 'Update', 'Repair', 'Try again', 'Pause',
+    PRIMARY_LABELS = ['Play', 'Sign in and play', 'Choose folder…', 'Install', 'Update', 'Repair', 'Try again', 'Pause',
                       'Resume', 'Queued', 'Checking…', 'Connecting…', 'In login queue…', 'Starting…',
                       'Logging in…', 'Waiting…', 'Updating…', 'Running']
     SIDE_BY_SIDE = 1400      # page width from which the folder card sits beside the client
@@ -179,7 +179,7 @@ class ClientPage(Page):
         actions.setSpacing(SPACING)
         self.build_buttons()
         self.build_menu()
-        for button in (self.primary, self.cancel, self.always, self.more):
+        for button in (self.primary, self.import_button, self.cancel, self.always, self.more):
             actions.addWidget(button)
         # Progress sits beside the buttons that control it, instead of in a row of its own.
         actions.addWidget(self.build_progress(), 1)
@@ -191,6 +191,9 @@ class ClientPage(Page):
         self.primary.setObjectName('primary')
         self.primary.setFixedHeight(PRIMARY_HEIGHT)    # the focus ring must not change its height
         self.primary.clicked.connect(self.primary_clicked.emit)
+        self.import_button = QPushButton('Import…')
+        self.import_button.setFixedHeight(PRIMARY_HEIGHT)
+        self.import_button.clicked.connect(self.import_clicked.emit)
         self.cancel = QPushButton('Cancel')
         self.cancel.setFixedSize(96, PRIMARY_HEIGHT)      # level with the main button
         self.cancel.setToolTip('Stop this download. What is already stored stays for later.')
@@ -303,7 +306,7 @@ class ClientPage(Page):
         if not self.empty.isHidden():
             return [self.empty_button]
         widgets = [self.banner.action, self.banner.close_button, *self.modes.group.buttons(),
-                   self.primary, self.cancel, self.always, self.more]
+                   self.primary, self.import_button, self.cancel, self.always, self.more]
         return widgets
 
     def accent(self, color: str) -> None:

@@ -1,0 +1,195 @@
+"""Translate gamepad presses into local Qt keys while the launcher has focus."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import struct
+import sys
+import time
+
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QWidget
+
+from .bus import Part
+
+# Linux input codes. Joystick indices differ even between two Xbox-compatible pads.
+BUTTONS = {0x130: Qt.Key_Return, 0x131: Qt.Key_Escape, 0x136: Qt.Key_Backtab, 0x137: Qt.Key_Tab,
+           0x220: Qt.Key_Up, 0x221: Qt.Key_Down, 0x222: Qt.Key_Left, 0x223: Qt.Key_Right}
+HORIZONTAL = (Qt.Key_Left, Qt.Key_Right)
+VERTICAL = (Qt.Key_Up, Qt.Key_Down)
+AXES = {0: HORIZONTAL, 1: VERTICAL, 16: HORIZONTAL, 17: VERTICAL}  # left stick and D-pad
+
+
+class Joystick:
+    def __init__(self, path):
+        from fcntl import ioctl
+
+        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            self.axes = ioctl(self.fd, 0x80406a32, bytes(64))   # JSIOCGAXMAP
+            mapping = ioctl(self.fd, 0x84006a34, bytes(1024))    # JSIOCGBTNMAP
+            self.buttons = memoryview(mapping).cast('H')
+        except OSError:
+            self.close()
+            raise
+        self.held = {}
+
+    def close(self):
+        os.close(self.fd)
+
+    def presses(self):
+        try:
+            data = os.read(self.fd, 8 * 64)
+        except BlockingIOError:
+            return
+        for _, value, kind, index in struct.iter_unpack('=IhBB', data):
+            control = kind & 0x7f, index
+            previous = self.held.get(control)
+            if control[0] == 1:
+                key = BUTTONS.get(self.buttons[index]) if value else None
+            elif control[0] == 2 and index < len(self.axes) and self.axes[index] in AXES:
+                # A little hysteresis keeps a thumb resting near the threshold from repeating.
+                if 10000 < abs(value) < 18000:
+                    continue
+                key = abs(value) >= 18000 and AXES[self.axes[index]][value > 0]
+            else:
+                continue
+            self.held[control] = key
+            # Initial state, including buttons held while switching windows, is not a press.
+            if key and key != previous and not kind & 0x80:
+                yield key
+
+
+class LinuxPads:
+    def __init__(self):
+        self.pads = {}
+        self.scan_at = 0
+
+    def close(self):
+        for pad in self.pads.values():
+            pad.close()
+        self.pads.clear()
+        self.scan_at = 0
+
+    def presses(self):
+        now = time.monotonic()
+        if not self.pads or now >= self.scan_at:
+            self.scan_at = now + 2
+            for path in Path('/dev/input').glob('js[0-9]*'):
+                if path in self.pads:
+                    continue
+                try:
+                    pad = Joystick(path)
+                except OSError:
+                    continue
+                if 0x130 in pad.buttons:
+                    self.pads[path] = pad
+                else:
+                    pad.close()
+        for path, pad in list(self.pads.items()):
+            try:
+                yield from pad.presses()
+            except OSError:     # disconnected
+                self.pads.pop(path).close()
+
+
+class WindowsPads:
+    """XInput exposes up to four pads as snapshots, including the D-pad as buttons."""
+    buttons = {1: Qt.Key_Up, 2: Qt.Key_Down, 4: Qt.Key_Left, 8: Qt.Key_Right,
+               0x100: Qt.Key_Backtab, 0x200: Qt.Key_Tab, 0x1000: Qt.Key_Return, 0x2000: Qt.Key_Escape}
+
+    def __init__(self):
+        import ctypes
+        self.read = ctypes.WinDLL('xinput1_4').XInputGetState
+        self.state = ctypes.create_string_buffer(16)
+        self.pads = {}
+        self.scan_at = 0
+
+    def close(self):
+        self.pads.clear()
+        self.scan_at = 0
+
+    def presses(self):
+        # Looking for disconnected controllers can stall the window on some drivers.
+        now = time.monotonic()
+        slots = list(self.pads)
+        if not self.pads or now >= self.scan_at:
+            self.scan_at = now + 2
+            slots = range(4)
+        for slot in slots:
+            if self.read(slot, self.state):
+                self.pads.pop(slot, None)
+                continue
+            _, flags, _, _, x, y, _, _ = struct.unpack('=IHBBhhhh', self.state.raw)
+            keys = {key for bit, key in self.buttons.items() if flags & bit}
+            for value, directions in ((x, HORIZONTAL), (-y, VERTICAL)):
+                if abs(value) >= 18000:
+                    keys.add(directions[value > 0])
+            yield from keys - self.pads.get(slot, keys)
+            self.pads[slot] = keys
+
+
+class Gamepads(Part):
+    def __init__(self, window):
+        super().__init__(window)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poll)
+        try:
+            self.devices = WindowsPads() if sys.platform == 'win32' else LinuxPads()
+        except OSError:   # XInput unavailable
+            return
+        window.installEventFilter(self)
+        QApplication.instance().focusWindowChanged.connect(self.focus_changed)
+        self.focus_changed()
+        QApplication.instance().aboutToQuit.connect(self.devices.close)
+
+    def eventFilter(self, widget, event):
+        if widget is self.window and event.type() == QEvent.Hide:
+            self.stop()
+        elif event.type() == QEvent.Show and isinstance(widget, QWidget) and widget.windowType() == Qt.Popup:
+            # Wayland cannot grab a popup without a mouse or keyboard input serial. Use
+            # Qt's non-grabbing surface for this press. The widget stays a normal popup.
+            if handle := widget.windowHandle():
+                handle.setFlags(Qt.ToolTip | Qt.FramelessWindowHint)
+        return False
+
+    def end_press(self):
+        QApplication.instance().removeEventFilter(self)
+
+    def stop(self):
+        self.timer.stop()
+        self.devices.close()
+
+    def focus_changed(self, *_):
+        if self.window.isActiveWindow() and self.window.isVisible():
+            self.timer.start(25)
+        else:
+            self.stop()
+
+    def poll(self):
+        window = self.window
+        if not window.isActiveWindow() or not window.isVisible():
+            self.stop()
+            return
+        presses = dict.fromkeys(self.devices.presses())
+        # With no controller connected only the hotplug scan needs to run.
+        interval = 25 if self.devices.pads else 2000
+        if self.timer.interval() != interval:
+            self.timer.setInterval(interval)
+        for key in presses:
+            popup = QApplication.activePopupWidget()
+            target = popup if isinstance(popup, QMenu) else QApplication.focusWidget()
+            if target is None or not (window.isAncestorOf(target) or popup and popup.window() == target.window()):
+                continue
+            wayland = key == Qt.Key_Return and QApplication.platformName().startswith('wayland')
+            if wayland:
+                QApplication.instance().installEventFilter(self)
+            if key == Qt.Key_Return and isinstance(target, QComboBox):
+                target.showPopup()
+            else:
+                # A menu can enter its own event loop. Finish polling before delivering the press.
+                for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+                    QApplication.postEvent(target, QKeyEvent(kind, key, Qt.NoModifier))
+            if wayland:
+                QTimer.singleShot(0, self.end_press)

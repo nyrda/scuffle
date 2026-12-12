@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
 
 from .. import launch_options as options_module
 from ..launch import LaunchError, log_dir, select_proton
@@ -158,7 +158,12 @@ class LaunchSettings(QWidget):
         self.proton_note = problem_label()
         proton_box = QVBoxLayout()
         proton_box.setSpacing(4)
-        proton_box.addWidget(self.proton)
+        self.recheck = fixed(QPushButton('Check again'))
+        self.recheck.clicked.connect(self.recheck_proton)
+        builds = QHBoxLayout()
+        builds.addWidget(self.proton, 1)
+        builds.addWidget(self.recheck)
+        proton_box.addLayout(builds)
         proton_box.addWidget(self.proton_note)
         self.row('Proton', proton_box, top=FIELD_TOP)
 
@@ -225,27 +230,33 @@ class LaunchSettings(QWidget):
 
     def focus_chain(self) -> list[QWidget]:
         """The controls in reading order, for the window's tab order."""
-        return [self.proton, *self.boxes.values(), self.wrapper, self.environment.text]
+        return [self.proton, self.recheck, *self.boxes.values(), self.wrapper, self.environment.text]
 
     # Loading and saving
 
-    def load(self, settings: Settings) -> None:
-        self._loading = True
+    def recheck_proton(self):
+        self.list_protons(self.proton.currentData() or '')
+        self.update_notes()
+
+    def list_protons(self, selected: str):
         self.proton.blockSignals(True)
         try:
             self.proton.clear()
-            found = find_protons()
             newest = self.chosen_proton('')
-            self.proton.addItem(f'Newest installed build, {newest.name}' if newest else 'Newest installed build', '')
-            for proton in found:
+            self.proton.addItem(f'Newest installed build, {newest.name}' if newest else 'No Proton installed', '')
+            for proton in find_protons():
                 self.proton.addItem(proton.name, str(proton.path))
-            index = self.proton.findData(settings.proton)
-            if index < 0 and settings.proton:
-                self.proton.addItem(Path(settings.proton).name, settings.proton)
+            index = self.proton.findData(selected)
+            if index < 0 and selected:
+                self.proton.addItem(Path(selected).name, selected)
                 index = self.proton.count() - 1
             self.proton.setCurrentIndex(max(index, 0))
         finally:
             self.proton.blockSignals(False)
+
+    def load(self, settings: Settings) -> None:
+        self._loading = True
+        self.list_protons(settings.proton)
         # Text that is still being corrected stays when Settings opens again.
         keep = self._loaded is not None and self.unsaved()
         options = self._loaded = settings.linux_launch
@@ -335,8 +346,8 @@ class LaunchSettings(QWidget):
         if selected and not is_proton(Path(selected)):
             say(self.proton_note, 'The chosen Proton build was not found.')
         elif proton is None:
-            say(self.proton_note, 'No Proton build found. Install Proton in Steam, or install GE-Proton with '
-                'ProtonUp-Qt or ProtonPlus (to ~/.local/share/umu/compatibilitytools).', 'caution')
+            say(self.proton_note, 'No Proton build found. You can install games now. To play, install Proton in Steam '
+                'or GE-Proton with ProtonUp-Qt or ProtonPlus (to ~/.local/share/umu/compatibilitytools).', 'caution')
         else:
             say(self.proton_note, '')
         reads = lambda name: options_module.proton_reads(proton, name)
