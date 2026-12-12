@@ -3376,6 +3376,37 @@ def test_controller_confirms_without_filtering_webengine_events(qt, window, monk
     assert not window.settings_page.region.view().isVisible()
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='Wayland')
+def test_mouse_reopens_a_normal_popup_after_controller_selection(qt, window, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from scuffle.ui.gamepad import Gamepads
+
+    monkeypatch.setattr(QApplication, 'platformName', staticmethod(lambda: 'wayland'))
+    pads = Gamepads(window)
+    pads.timer.stop()
+    window.open_settings()
+    region = window.settings_page.region
+    region.setFocus()
+    popup = region.view().window()
+
+    def press(key):
+        keys = iter([key])
+        monkeypatch.setattr(pads.devices, 'presses', lambda: keys)
+        pads.poll()
+        qt.processEvents()
+
+    before = region.currentIndex()
+    press(Qt.Key_Return)
+    assert popup.isVisible() and popup.windowHandle().type() == Qt.ToolTip
+    press(Qt.Key_Up if before else Qt.Key_Down)
+    press(Qt.Key_Return)
+    assert not popup.isVisible() and region.currentIndex() != before
+    QTest.mouseClick(region, Qt.LeftButton)
+    assert popup.isVisible() and popup.windowHandle().type() == Qt.Popup
+    region.hidePopup()
+
+
 def test_xinput_only_the_transition_to_pressed_counts(qt, monkeypatch):
     import ctypes
     import struct

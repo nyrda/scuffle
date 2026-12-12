@@ -159,14 +159,19 @@ class Gamepads(Part):
         QApplication.instance().aboutToQuit.connect(self.devices.close)
 
     def eventFilter(self, widget, event):
-        if widget is self.window and event.type() == QEvent.Hide:
-            self.stop()
-        elif widget is not self.window and event.type() == QEvent.Show:
-            widget.removeEventFilter(self)
+        if widget is self.window:
+            if event.type() == QEvent.Hide:
+                self.stop()
+        elif event.type() == QEvent.Show:
             # Wayland cannot grab a popup without a mouse or keyboard input serial. Use
             # Qt's non-grabbing surface for this press. The widget stays a normal popup.
             if handle := widget.windowHandle():
                 handle.setFlags(Qt.ToolTip | Qt.FramelessWindowHint)
+        elif event.type() == QEvent.Hide:
+            # Qt can reuse the same native window when the mouse opens the list next.
+            widget.removeEventFilter(self)
+            if handle := widget.windowHandle():
+                handle.setFlags(widget.windowFlags())
         return False
 
     def account_menu(self, menu):
