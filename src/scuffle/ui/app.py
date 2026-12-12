@@ -1588,6 +1588,9 @@ def main(request: dict | None = None, *, tray: bool = False):
     """
     # Qt Wayland reports harmless text-input focus mismatches on every focus change.
     os.environ.setdefault('QT_LOGGING_RULES', 'qt.qpa.wayland.textinput=false')
+    # Gamescope can lose a button release if Qt replaces the window when the sign-in browser opens.
+    if os.environ.get('GAMESCOPE_WAYLAND_DISPLAY'):
+        os.environ.setdefault('QT_WIDGETS_RHI', '1')
     # Scuffle sets its own style. A desktop override such as Breeze only prints a warning.
     os.environ.pop('QT_STYLE_OVERRIDE', None)
     owner = instance.claim(request or ({'tray': True} if tray else {'show': True}))

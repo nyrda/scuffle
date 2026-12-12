@@ -17,6 +17,22 @@ QApplication = QtWidgets.QApplication
 from scuffle.ui import pages  # noqa: E402
 
 
+@pytest.mark.parametrize('environment, expected', [
+    ({}, None),
+    ({'GAMESCOPE_WAYLAND_DISPLAY': 'gamescope-0'}, '1'),
+    ({'GAMESCOPE_WAYLAND_DISPLAY': 'gamescope-0', 'QT_WIDGETS_RHI': '0'}, '0'),
+])
+def test_gamescope_rendering_default_at_qt_startup(monkeypatch, environment, expected):
+    from unittest.mock import patch
+    from scuffle.ui import app as ui
+
+    monkeypatch.setattr(ui.instance, 'claim', lambda request: object())
+    with patch.dict(os.environ, environment, clear=True), patch.object(ui, 'QApplication', side_effect=SystemExit):
+        with pytest.raises(SystemExit):
+            ui.main()
+        assert os.environ.get('QT_WIDGETS_RHI') == expected
+
+
 @pytest.fixture(scope='module')
 def qt():
     application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
