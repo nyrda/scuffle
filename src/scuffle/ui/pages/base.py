@@ -80,7 +80,8 @@ class Page(QWidget):
 
     def on_escape(self, handler) -> None:
         shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
-        shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        # Escape still goes back when Tab has moved from this page to the sidebar.
+        shortcut.setContext(Qt.WindowShortcut)
         shortcut.activated.connect(handler)
 
     def resizeEvent(self, event):

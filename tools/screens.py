@@ -22,6 +22,7 @@ os.environ['HOME'] = _home          # so the Steam the menu finds is a stand-in,
 # No bus, so no state shows a real notification or puts an icon in the user's tray.
 os.environ['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + os.path.join(_home, 'no-bus')
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QScrollArea
 
 from scuffle import discovery
@@ -55,14 +56,6 @@ def main(output: Path) -> None:
     window = ui.MainWindow()
     window.screens_output = output
     window.updates.check = lambda: None
-    fake_installed(window, 'wow')               # one installed client in a throwaway folder
-    window.clear_notice('')
-    window.library.installed = lambda: ['wow']
-    window.clear_notice('')                     # the folder notice from before it was chosen
-    window.settings.region = 'us'               # the region the catalog fixture was captured for
-    window.on_storage(window.library.storage() if window.library else {})
-    window.settings.extra_clients = ['wow_classic_era_ptr']
-    window.populate()
     window.show()
 
     def wait(seconds):
@@ -90,6 +83,33 @@ def main(output: Path) -> None:
                 application.processEvents()
             window.grab().save(str(output / f'{name}-{size}.png'))
 
+    shot('00-first-start')
+    window.client_page.primary.click()
+    shot('00-install-folder')
+    window.folder_page.cancel.click()
+    window.client_page.import_button.click()
+    shot('00-import-destination')
+    window.folder_page.cancel.click()
+    window.client_list.setFocus()
+    window.settings.root = _home + '/Scuffle'
+    window.open_library()
+    window.clear_notice('')
+    shot('00-ready-to-install')
+    failed = Job(window.selected(), 'install', status=FAILED, error='Not enough free space: about 92 GB are needed')
+    window.downloads.jobs.append(failed)
+    window.on_job(failed)
+    window.free_space = lambda: 16_400_000_000
+    shot('00-install-failed')
+    del window.free_space
+    window.downloads.jobs.clear()
+    window.clear_notice()
+    fake_installed(window, 'wow')               # one installed client in a throwaway folder
+    window.clear_notice('')
+    window.library.installed = lambda: ['wow']
+    window.settings.region = 'us'               # the region the catalog fixture was captured for
+    window.on_storage(window.library.storage() if window.library else {})
+    window.settings.extra_clients = ['wow_classic_era_ptr']
+    window.populate()
     window.updates.behind.clear()
     window.client_list.select('wow')
     shot('01-installed-ready')
@@ -312,6 +332,8 @@ def main(output: Path) -> None:
     window.accounts.signing_in = False
     # Closed before Python exits, so the window ends its timers and its sign-in before the widgets go.
     window.close()
+    window.deleteLater()
+    application.sendPostedEvents(None, QEvent.DeferredDelete)
     print(f'Wrote {len(list(output.glob("*.png")))} screenshots to {output}')
 
 

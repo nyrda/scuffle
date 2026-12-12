@@ -56,6 +56,8 @@ class MoveFlow(Part):
             return
         window.folder_page.start(str(window.library.root.parent), purpose='move')
         window.stack.setCurrentWidget(window.folder_page)
+        window.update_tab_order()
+        window.folder_page.path.setFocus()
 
     def open_page(self, folder: str):
         window = self.window
