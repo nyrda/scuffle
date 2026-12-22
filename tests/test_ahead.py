@@ -3,7 +3,6 @@
 umu-run and Wine are programs of their own here, which use the prefix's lock and the bridge's
 pipes as the real ones do. Both write what they did to one list of events.
 """
-import fcntl
 from pathlib import Path
 import sys
 import time
@@ -12,6 +11,8 @@ import pytest
 
 if sys.platform == 'win32':
     pytest.skip('Linux launch through umu-run', allow_module_level=True)
+
+import fcntl
 
 from scuffle import events, launch
 from scuffle.auth.bgs import CredentialRejected
