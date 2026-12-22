@@ -63,6 +63,12 @@ def proton_dir(run: Path) -> Path:
     return run.with_suffix('.proton')
 
 
+def discard_run(run: Path) -> None:
+    """Remove what a run that started no game left."""
+    run.unlink(missing_ok=True)
+    shutil.rmtree(proton_dir(run), ignore_errors=True)
+
+
 def newest_proton_log() -> Path | None:
     """Proton names its log after the game and its own version, as steam-battlenet-<proton>.log."""
     found = [*folder().glob('steam-*.log'), *(folder() / GAME_LOGS).glob('*.proton/steam-*.log')]

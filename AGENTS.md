@@ -25,7 +25,8 @@ Read `DESIGN.md` before changing behaviour. `README.md` is the user's guide, and
   code-drawn tiles. `websignin.py` is the sign-in window's browser
 - `bridge/`: the C helper that runs inside the Wine prefix
 - `packaging/`: the AppImage (`appimage/`) and the Windows package (`windows/`)
-- `tools/`: `screens.py` renders every window state. The `check_*_mutations.py`
+- `tools/`: `screens.py` renders every window state. `measure_launch.py` times a
+  game start step by step. The `check_*_mutations.py`
   scripts check that the uninstall and move tests catch deliberate bugs
 
 ## Commands

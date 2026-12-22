@@ -10,7 +10,7 @@ import pytest
 from scuffle import launch, launch_options, settings as settings_module
 from scuffle.auth.vault import Vault
 from scuffle.launch_options import ClientOptions, LinuxOptions, OptionError, parse_environment, split_arguments
-from scuffle.runtime.game import LinuxRuntime
+from scuffle.runtime.game import GameRuntime, LinuxRuntime
 from scuffle.runtime.proton import Proton
 from scuffle.settings import Settings
 
@@ -199,6 +199,9 @@ class Library:
     def moving(self):
         return False
 
+    def running_games(self):
+        return []
+
     def pending(self, code):
         return None
 
@@ -282,7 +285,7 @@ def test_a_missing_wrapper_stops_the_launch_before_the_sign_in_is_used(tmp_path,
     settings = Settings()
     settings.linux_launch = LinuxOptions(wrapper='not-installed --')
 
-    class Runtime:
+    class Runtime(GameRuntime):
         bridge = None
 
         def prepare(self):
@@ -301,7 +304,7 @@ def test_a_game_that_does_not_start_points_at_the_launch_options_when_there_are_
     from types import SimpleNamespace
     monkeypatch.setattr(launch, 'renew', lambda *args: None)
 
-    class Runtime:
+    class Runtime(GameRuntime):
         bridge = None
 
         def prepare(self):

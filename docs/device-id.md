@@ -2,7 +2,7 @@
 
 The launcher computes the SDK's 23-field Device-Id from Windows APIs under Wine. It can initialize a new prefix's persistent identity without installing or starting Battle.net. This removes the fingerprint's dependency on a previously prepared Battle.net prefix, while account discovery and selected account or region launch settings stay separate.
 
-The implementation is [device_id.c](../bridge/device_id.c). It runs through the captured `--pipe-device` helper and supplies the result to BGS `LogonOptions.device_id`. The browser sign-in and credential renewal paths both use it.
+The implementation is [device_id.c](../bridge/device_id.c). It answers the `d` request of the bridge's `--serve` mode and supplies the result to BGS `LogonOptions.device_id`. The browser sign-in and credential renewal paths both use it.
 
 ## Persistent seed
 
@@ -46,6 +46,6 @@ The fingerprint format does not select a WoW account or region and does not prov
 
 ## Validation
 
-The bridge's `--pipe-device` output matches the 23 fields `Wow.exe` computes for the same Windows user and Wine runtime context, and `src/scuffle/runtime/windows.py` mirrors `bridge/device_id.c` on native Windows.
+The bridge's answer matches the 23 fields `Wow.exe` computes for the same Windows user and Wine runtime context, and `src/scuffle/runtime/windows.py` mirrors `bridge/device_id.c` on native Windows.
 
 The Windows test suite checks the 23-field schema, seed persistence and rejection of malformed seeds, while a first web sign-in and game launch inside a fresh prefix serve as the end-to-end check.

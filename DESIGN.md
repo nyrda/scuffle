@@ -892,10 +892,39 @@ name comes from the prefix's path, so only Scuffle's own games join.
   `umu-run` on the host and so works for each game. The joining game's output still
   goes to its own run log.
 - umu looks for the service five times, a second apart, before it starts a
-  new container. A start with no game running is therefore about five
-  seconds slower. umu offers no way to start the service without that search.
+  new container. umu offers no way to start the service without that search,
+  so Scuffle starts umu before the sign-in is done, as described below.
 - A game from an older Scuffle runs in a container without the service. A
   new start then gets a container of its own, as before.
+
+### Starting quickly
+
+On Linux most of the time from Play to the game's process used to go to
+starting Wine for every single bridge request and to umu's search. Two things
+shorten it.
+
+- **One bridge for a sign-in.** Starting and stopping Wine takes about a
+  second, and a renewal makes four requests, a renewal of an expired session
+  ten. The bridge's `--serve` mode answers requests on its pipes until its
+  input closes. `WineBridge.session()` keeps one such process for a whole
+  sign-in, and a request outside a session has a process of its own.
+- **The container starts ahead.** `runtime/ahead.py` starts `umu-run` together
+  with the renewal. Two Wine sessions must not share the prefix, since each
+  writes its own copy of the registry back. Proton takes `pfx.lock` in the
+  prefix before it touches the prefix or starts Wine, so Scuffle holds that
+  lock until the ticket is saved and the bridge has let go of the prefix.
+  `umu-run` takes the same lock for a moment before its search. Scuffle
+  therefore takes it when the first line of the search is in the run's log.
+
+The game starts ahead only with a saved session and no game running, since a
+game that joins a container does not take the lock. When Proton did not wait,
+the bridge finds no ticket and ends, and the launch starts the game as without
+this. When the sign-in fails or needs the user, or the WoW account changed with
+the renewal, Scuffle ends the waiting container before Wine starts in it. If
+Scuffle itself ends, the lock goes with it and the bridge finds no ticket.
+
+`scuffle.log` says for each launch how long the sign-in, the start of the
+game's process and its logon took. `tools/measure_launch.py` shows every step.
 
 Smart App Control and other Windows code integrity policies block unsigned
 programs, and the bridge is one. On Windows Scuffle therefore does the same

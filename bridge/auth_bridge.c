@@ -210,32 +210,52 @@ static int close_game(const WCHAR *executable, int force) {
     return done ? 0 : running ? 3 : 4;
 }
 
-/* Protect or unprotect one length-prefixed stdin value and write it as a
- * WBC1 frame. Plaintext is at most 32768 bytes, protected data 65536, which
- * holds the cookies of a browser session as well as a ticket. */
-static int pipe_dpapi(int protect) {
-    static BYTE buffer[65536];
-    DWORD size, input_limit = protect ? 32768 : 65536, output_limit = protect ? 65536 : 32768;
-    DATA_BLOB output = {0}, entropy = {16, entropy_bytes};
-    int result = 1;
-    _setmode(_fileno(stdin), _O_BINARY);
-    _setmode(_fileno(stdout), _O_BINARY);
-    if (fread(&size, 1, 4, stdin) != 4 || !size || size > input_limit) goto done;
-    if (fread(buffer, 1, size, stdin) != size) goto done;
-    DATA_BLOB input = {size, buffer};
+/* Write one WBC1 frame, or an empty WBC0 frame for a request that failed. */
+static int write_frame(const void *data, DWORD size) {
+    int ok = fwrite(size ? "WBC1" : "WBC0", 1, 4, stdout) == 4 && fwrite(&size, 1, 4, stdout) == 4
+        && fwrite(data, 1, size, stdout) == size;
+    return fflush(stdout) == 0 && ok;
+}
+
+/* Protect or unprotect one value and write the answer. */
+static int answer_dpapi(int protect, BYTE *value, DWORD size, DWORD limit) {
+    DATA_BLOB input = {size, value}, output = {0}, entropy = {16, entropy_bytes};
     BOOL ok = protect
         ? CryptProtectData(&input, NULL, &entropy, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &output)
         : CryptUnprotectData(&input, NULL, &entropy, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &output);
-    if (!ok || !output.cbData || output.cbData > output_limit) goto done;
-    if (fwrite("WBC1", 1, 4, stdout) != 4 ||
-        fwrite(&output.cbData, 1, 4, stdout) != 4 ||
-        fwrite(output.pbData, 1, output.cbData, stdout) != output.cbData) goto done;
-    fflush(stdout);
-    result = 0;
-done:
+    int written = write_frame(output.pbData, ok && output.cbData <= limit ? output.cbData : 0);
     if (output.pbData) { SecureZeroMemory(output.pbData, output.cbData); LocalFree(output.pbData); }
-    SecureZeroMemory(buffer, sizeof(buffer));
-    return result;
+    return written;
+}
+
+/* Answer requests until stdin closes, so a sign-in needs one start of Wine. A
+ * request is a letter, the size of its value and the value: p protects at most
+ * 32768 bytes, u unprotects at most 65536, which holds the cookies of a
+ * browser session as well as a ticket, and d asks for the Device-Id. */
+static int serve(void) {
+    static BYTE buffer[65536];
+    static char device[4096];
+    int request, ok = 1;
+    DWORD size;
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    /* Unbuffered, so no copy of a ticket stays in the C library's own buffer. */
+    setvbuf(stdin, NULL, _IONBF, 0);
+    while (ok && (request = fgetc(stdin)) != EOF) {
+        if (fread(&size, 1, 4, stdin) != 4 || size > sizeof(buffer) || fread(buffer, 1, size, stdin) != size) {
+            ok = 0;
+        } else if (request == 'p' && size && size <= 32768) {
+            ok = answer_dpapi(1, buffer, size, 65536);
+        } else if (request == 'u' && size) {
+            ok = answer_dpapi(0, buffer, size, 32768);
+        } else if (request == 'd' && !size) {
+            ok = write_frame(device, device_id_json(device, sizeof(device)) ? 0 : (DWORD)strlen(device));
+        } else {
+            ok = 0;
+        }
+        SecureZeroMemory(buffer, sizeof(buffer));
+    }
+    return !ok;
 }
 
 static int opted_in(void) {
@@ -265,12 +285,8 @@ int main(void) {
         code = close_game(argv[2], 0);
     } else if (argc == 4 && wcscmp(argv[1], L"--close-game") == 0 && wcscmp(argv[3], L"--force") == 0) {
         code = close_game(argv[2], 1);
-    } else if (argc == 2 && wcscmp(argv[1], L"--protect-auth-stdin") == 0) {
-        code = pipe_dpapi(1);
-    } else if (argc == 2 && wcscmp(argv[1], L"--pipe-device") == 0) {
-        code = pipe_device();
-    } else if (argc == 2 && wcscmp(argv[1], L"--unprotect-auth-stdin") == 0) {
-        code = pipe_dpapi(0);
+    } else if (argc == 2 && wcscmp(argv[1], L"--serve") == 0) {
+        code = serve();
     }
     LocalFree(argv);
     return code;

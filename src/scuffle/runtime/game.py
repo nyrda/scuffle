@@ -1,6 +1,7 @@
 """Start a game client with its credential: through the bridge on Linux, in runtime.windows on Windows."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ import signal
 import subprocess
 
 from .. import system
+from .ahead import AheadStart
 from .bridge import Bridge, WineBridge, windows_path
 from .proton import Proton, wine_wrapper
 
@@ -26,6 +28,18 @@ class GameRuntime:
 
     def prepare(self) -> None:
         """Make the runtime usable before the first bridge call."""
+
+    def session(self):
+        """A context for several bridge calls in a row, which may share what is slow to start."""
+        return nullcontext()
+
+    def pause_session(self) -> None:
+        """Let go of what session() keeps, for a wait of unknown length. The next bridge call starts it again."""
+
+    def start_ahead(self, executable: Path, arguments: list[str], token: Path, ack: Path, *,
+                    log: Path | None = None, **options) -> AheadStart | None:
+        """Begin start() before the token exists, where the runtime can hold the game back until it does."""
+        return None
 
     def start(self, executable: Path, arguments: list[str], token: Path, ack: Path, *,
               environment: dict[str, str] | None = None, wrapper: list[str] = (),
@@ -57,6 +71,17 @@ class LinuxRuntime(GameRuntime):
         self.prefix, self.proton, self.umu = Path(prefix), proton, Path(umu)
         self.bridge = WineBridge(bridge, self.prefix, [*wine_wrapper(), str(proton.wine)])
         self.bridge_executable = Path(bridge)
+
+    def session(self):
+        return self.bridge.session()
+
+    def pause_session(self):
+        self.bridge.release()
+
+    def start_ahead(self, executable, arguments, token, ack, *, log=None, **options):
+        if log is None or not (self.prefix / 'system.reg').is_file():
+            return None
+        return AheadStart(self.start(executable, arguments, token, ack, log=log, **options), log, self.prefix)
 
     def environment(self) -> dict:
         env = os.environ.copy()

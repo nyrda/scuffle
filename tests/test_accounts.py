@@ -14,7 +14,7 @@ from scuffle import launch, system
 from scuffle.auth import bgs
 from scuffle.auth.protobuf import blob, fields, integer
 from scuffle.auth.vault import Vault
-from scuffle.runtime.game import _launch_arguments
+from scuffle.runtime.game import GameRuntime, _launch_arguments
 from scuffle.settings import Settings
 
 OWNER = 412345678
@@ -106,6 +106,9 @@ class Library:
     def moving(self):
         return False
 
+    def running_games(self):
+        return []
+
     def pending(self, code):
         return None
 
@@ -126,7 +129,7 @@ def test_a_launch_passes_the_account_chosen_for_this_login(tmp_path, monkeypatch
     monkeypatch.setattr(launch, 'renew', lambda login, *_: login.save_accounts(OWNER, [MAIN, SECOND]))
     started = []
 
-    class Runtime:
+    class Runtime(GameRuntime):
         bridge = None
 
         def prepare(self):
@@ -168,7 +171,7 @@ time.sleep(60)
 """
 
 
-class GameRuntime:
+class StartedGames(GameRuntime):
     """Starts the game as the bridge does, with the ack that says it started."""
     bridge = None
 
@@ -258,7 +261,7 @@ def test_a_launch_waits_until_the_game_before_it_has_logged_on(tmp_path, monkeyp
     # it starts. A launch that wrote the key sooner made the first game log on as the second account.
     save_login(Vault(tmp_path / 'session', bridge=None), OWNER)
     monkeypatch.setattr(launch, 'renew', lambda login, *_: login.save_accounts(OWNER, [MAIN, SECOND]))
-    runtime = GameRuntime(tmp_path, battlenet)
+    runtime = StartedGames(tmp_path, battlenet)
     phases = {MAIN['name']: [], SECOND['name']: []}
     returned = {}
     settings = Settings()       # one for the window, as the sidebar's choice is
@@ -304,7 +307,7 @@ def test_a_game_that_never_logs_on_holds_the_next_launch_only_for_a_while(tmp_pa
     monkeypatch.setattr(launch, 'LOGON_TIMEOUT', 0.5)
     game = SimpleNamespace(poll=lambda: None)
 
-    class Runtime:
+    class Runtime(GameRuntime):
         bridge = None
 
         def prepare(self):

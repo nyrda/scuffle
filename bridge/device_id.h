@@ -1,7 +1,9 @@
 #ifndef DEVICE_ID_H
 #define DEVICE_ID_H
 
-/* Initialize a missing identity and print the prefix's 23-field Device-Id JSON. */
-int pipe_device(void);
+#include <stddef.h>
+
+/* Initialize a missing identity and write the prefix's 23-field Device-Id JSON to out. 0 on success. */
+int device_id_json(char *out, size_t capacity);
 
 #endif
