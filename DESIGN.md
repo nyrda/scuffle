@@ -935,6 +935,33 @@ is not lost to it.
 `scuffle.log` says for each launch how long the sign-in, the start of the
 game's process and its logon took. `tools/measure_launch.py` shows every step.
 
+### A game window nobody sees
+
+WoW starts its logon only once its window has been the active one. Under
+Wine's Wayland driver a window that opens on another workspace never is, so the
+game sat at the login screen until the user went there. The bridge therefore
+gives such a window Wine's foreground for a tenth of a second. The game then
+logs on by itself, as it does in front of the user.
+
+- **Only when nothing is active.** The bridge looks one second after the window
+  opened. A window in front of the user has become active by then and is left
+  alone. While the user is in another game of the prefix, nothing happens
+  either, since that would take its keyboard away.
+- **Only with the Wayland driver.** There the foreground is Wine's own matter,
+  and the compositor keeps the user's focus where it is. The X11 driver passes
+  the change on to the window manager, which could pull the user out of what
+  they are doing. So Scuffle asks for it with `--wake-window` only when
+  `PROTON_ENABLE_WAYLAND` is set.
+- **How.** Wine lets a program change the foreground only from the input queue
+  that has it. The bridge's thread joins the desktop's queue to give it and the
+  game window's to take it back, each for a moment. It sends the game no input
+  and changes nothing in it.
+- **What is left.** A user who comes to the window within that tenth of a second
+  may have to click it once more. A window that Wine takes for active although
+  nobody sees it is not helped. Sway did that in tests, and Hyprland did not.
+- **What was tried first.** Vulkan's mailbox mode without `present_wait` let a
+  hidden game draw, but on Hyprland it still did not log on.
+
 Smart App Control and other Windows code integrity policies block unsigned
 programs, and the bridge is one. On Windows Scuffle therefore does the same
 work itself through `ctypes` and `winreg`, following `bridge/*.c` field for
