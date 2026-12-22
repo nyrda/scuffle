@@ -12,6 +12,7 @@ from scuffle.auth import bgs, vault as vault_module
 from scuffle.auth.bgs import CredentialRejected
 from scuffle.auth.protobuf import blob, fields, integer
 from scuffle.auth.vault import Vault
+from scuffle.runtime.game import GameRuntime
 from scuffle.settings import Settings
 
 MAIN, ALT, THIRD = 412345678, 523456789, 634567890
@@ -119,7 +120,7 @@ class Battlenet:
         return Connection()
 
 
-class Runtime:
+class Runtime(GameRuntime):
     bridge = Bridge()
 
     def __init__(self):
@@ -335,6 +336,9 @@ def test_switching_during_a_launch_waits_for_it_and_never_changes_its_account(va
         def moving(self):
             return False
 
+        def running_games(self):
+            return []
+
         def pending(self, code):
             return None
 
@@ -377,6 +381,9 @@ def test_a_refused_build_explains_itself_and_keeps_the_session_without_a_browser
 
         def moving(self):
             return False
+
+        def running_games(self):
+            return []
 
         def pending(self, code):
             return False

@@ -29,6 +29,9 @@ STARTUP_TIMEOUT = 120
 # How long a launch waits for its game to log on before the next launch may write its ticket.
 # A Retail start from a hard disk logged on after 45 seconds, so this leaves room for slower ones.
 LOGON_TIMEOUT = 180
+# Every logon passes through the login queue, and most leave it at once. One still in it after this long
+# may stay for minutes, so the launch keeps nothing running for it.
+QUEUE_PATIENCE = 10
 # Battle.net's own port, which games log on through.
 BATTLENET_PORT = 1119
 
@@ -223,6 +226,14 @@ def wait_for_logon(executable: Path, earlier: set[int], process: subprocess.Pope
     return 'still logging on' if connected else 'no logon seen'
 
 
+def game_started(ack: Path) -> bool:
+    """Whether the bridge says it started the game. A file it is still writing says nothing yet."""
+    try:
+        return json.loads(ack.read_text()).get('game_started') is True
+    except (OSError, ValueError):
+        return False
+
+
 class Launcher:
     def __init__(self, settings: Settings, library: Library, runtime: GameRuntime | None = None,
                  vault: Vault | None = None):
@@ -342,60 +353,113 @@ class Launcher:
         choices = dict(self.settings.game_accounts)
         # Another launch holds the lock until its game has logged on, which takes seconds. This one waits.
         with self.vault.locked(waiting=lambda: status('Waiting for another launch')):
+            began = time.monotonic()
             # Read once under the lock, so switching accounts meanwhile never changes the session used.
             login = self.vault.active()
-            status('Connecting')        # renews the saved session, or signs in if it has none
-            try:
-                login = self.renew(version, sign_in, login,
-                                   lambda position, exit_time: status(queue_status(position, exit_time, time.time())))
-            except (TimeoutError, ConnectionError, socket.gaierror) as error:
-                raise LaunchError('Battle.net did not answer. Check your connection and try again.') from error
-            except BuildRefused as error:
-                raise LaunchError(f'Battle.net is refusing logons from {entry.label} {state["version"]} right '
-                                  'now, which can happen while Blizzard rolls out a patch. '
-                                  'Try again later.') from error
-            status('Starting')
             ack = self.vault.directory / f'.launch-{os.getpid()}-{time.time_ns()}.ack'
-            account = chosen_account(choices, login.accounts())
+            # Where this launch's bridge looks for the game's ticket. It gets there only when the sign-in
+            # is done, so a game started ahead of it never runs early, or after this launch failed.
+            ticket = ack.with_suffix('.ticket')
+            for left in self.vault.directory.glob('.launch-*.ticket'):
+                left.unlink(missing_ok=True)        # by a launch that was cut short
             log = None if system.WINDOWS else events.game_log(code)
             if log and 'PROTON_LOG_DIR' in plan.environment:
                 # Proton's log has one name for every run. A folder of its own keeps each run's.
                 events.proton_dir(log).mkdir(exist_ok=True)
                 plan.environment['PROTON_LOG_DIR'] = str(events.proton_dir(log))
-            events.log.info('starting %s %s with %s, arguments %s, variables %s, wrapper %s, output %s', code,
-                            state['version'], getattr(getattr(self.runtime, 'proton', None), 'name', 'Windows'),
-                            ' '.join(arguments) or 'none', ' '.join(sorted(plan.environment)) or 'none',
-                            ' '.join(Path(part).name for part in plan.wrapper) or 'none', log.name if log else 'none')
+
+            def begin(start, account: dict | None):
+                return start(executable, arguments, ticket, ack, environment=plan.environment,
+                             wrapper=plan.wrapper, log=log,
+                             account=(account['name'], account['region']) if account else None)
             earlier = set(system.game_processes(executable))
-            started = time.time()
-            process = self.runtime.start(executable, arguments, self.vault.token, ack,
-                                         environment=plan.environment, wrapper=plan.wrapper,
-                                         account=(account['name'], account['region']) if account else None,
-                                         log=log)
-            process.game_log = log      # where the play thread finds how the game ended
-            process.started = started   # before the logon wait, so a crash report written while logging on counts
-            process.exit_file = ack.with_name(ack.name + '.exit')     # what the bridge writes when it does
+            expected = chosen_account(choices, login.accounts()) if login else None
+            ahead = None
             try:
+                if login and login.has_session() and not self.library.running_games():
+                    ahead = begin(self.runtime.start_ahead, expected)
+                status('Connecting')        # renews the saved session, or signs in if it has none
+                try:
+                    login = self.renew_beside(ahead, version, sign_in, login, status)
+                except BaseException as error:
+                    if ahead:
+                        ahead.cancel()
+                    if log:
+                        events.discard_run(log)     # no game ran, and a kept one would push out a run that did
+                    if isinstance(error, (TimeoutError, ConnectionError, socket.gaierror)):
+                        raise LaunchError('Battle.net did not answer. Check your connection and try again.') from error
+                    if isinstance(error, BuildRefused):
+                        raise LaunchError(f'Battle.net is refusing logons from {entry.label} {state["version"]} '
+                                          'right now, which can happen while Blizzard rolls out a patch. '
+                                          'Try again later.') from error
+                    raise
+                signed_in = time.monotonic()
+                status('Starting')
+                account = chosen_account(choices, login.accounts())
+                events.log.info('starting %s %s with %s, arguments %s, variables %s, wrapper %s, output %s', code,
+                                state['version'], getattr(getattr(self.runtime, 'proton', None), 'name', 'Windows'),
+                                ' '.join(arguments) or 'none', ' '.join(sorted(plan.environment)) or 'none',
+                                ' '.join(Path(part).name for part in plan.wrapper) or 'none',
+                                log.name if log else 'none')
+                if ahead and account != expected:
+                    ahead.cancel()          # its arguments name the account the list had before this renewal
+                os.replace(self.vault.token, ticket)
+                started = time.time()
+                if ahead and not ahead.go():
+                    ahead = None
+                process = ahead.process if ahead else begin(self.runtime.start, account)
                 deadline = time.monotonic() + STARTUP_TIMEOUT
                 while time.monotonic() < deadline:
-                    if ack.is_file():
-                        try:
-                            if json.loads(ack.read_text()).get('game_started') is True:
-                                self.vault.token.unlink(missing_ok=True)    # the game's registry holds it now
-                                status('Logging in')
-                                # Under the session lock, so no other launch replaces the ticket meanwhile.
-                                ended = wait_for_logon(executable, earlier, process)
-                                events.log.info('%s started: %s', code, ended)
-                                return process
-                        except ValueError:
-                            pass
-                    if process.poll() is not None:
-                        break
+                    ended = process.poll() is not None      # before the ack is read, which it may just have written
+                    if game_started(ack):
+                        ticket.unlink(missing_ok=True)      # the game's registry holds it now
+                        running = time.monotonic()
+                        status('Logging in')
+                        process.game_log = log      # where the play thread finds how the game ended
+                        process.started = started   # so a crash report written while logging on counts
+                        process.exit_file = ack.with_name(ack.name + '.exit')     # what the bridge writes when it does
+                        # Under the session lock, so no other launch replaces the ticket meanwhile.
+                        logon = wait_for_logon(executable, earlier, process)
+                        events.log.info('%s started: %s. Signed in after %.1f s, game process after %.1f s%s, '
+                                        'logon wait over after %.1f s', code, logon, signed_in - began,
+                                        running - began, ', started ahead' if ahead else '',
+                                        time.monotonic() - began)
+                        return process
+                    if ended:
+                        if ahead is None or ack.is_file():
+                            break
+                        ahead = None        # it ended without the game, so the game starts as without it
+                        process = begin(self.runtime.start, account)
+                        deadline = time.monotonic() + STARTUP_TIMEOUT
                     time.sleep(0.1)
                 # A wrapper's or variable's failure is otherwise silent, since its output is not kept.
                 hint = ' Your launch options may be the cause.' if plan.arguments or plan.environment \
                     or plan.wrapper else ''
                 raise LaunchError(f'{entry.label} did not start. Check its runtime and try again.{hint}')
             finally:
-                ack.unlink(missing_ok=True)
-                self.vault.token.unlink(missing_ok=True)
+                if ahead:
+                    ahead.cancel()          # nothing once the game was let go
+                for file in (ack, ticket, self.vault.token):
+                    file.unlink(missing_ok=True)
+
+    def renew_beside(self, ahead, version: int, sign_in: SignIn, login: Login | None,
+                     status: Callable[[str], None]) -> Login:
+        """Renew the session while the game's container starts, unless the sign-in takes longer than that."""
+        began = time.monotonic()
+
+        def wait_alone() -> None:
+            """Keep neither the container nor Wine for a wait that may take minutes."""
+            if ahead:
+                ahead.cancel()
+            self.runtime.pause_session()
+
+        def ask(url: str, web_session: bytes | None) -> SignedIn:
+            wait_alone()
+            return sign_in(url, web_session)
+
+        def queued(position: int, exit_time: int) -> None:
+            if time.monotonic() - began > QUEUE_PATIENCE:
+                wait_alone()
+            status(queue_status(position, exit_time, time.time()))
+        with self.runtime.session():
+            return self.renew(version, ask, login, queued)

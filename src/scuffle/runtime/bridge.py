@@ -5,13 +5,16 @@ Windows Scuffle does the same work itself, in runtime.windows.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import struct
 import subprocess
 import sys
+import time
 
 from .. import system
 from ..library import atomic_bytes
@@ -22,6 +25,9 @@ FRAME_MAGIC = b'WBC1'
 # smaller. The cookies of a browser session are what needs the room.
 PLAIN_LIMIT = 32768
 PROTECTED_LIMIT = 65536
+DEVICE_LIMIT = 4096
+# Seconds until an answer counts as missing. The first one includes the start of Wine.
+REQUEST_TIMEOUT = 120
 
 
 class BridgeError(RuntimeError):
@@ -88,43 +94,31 @@ def installed_copy(packaged: Path, folder: Path) -> Path:
 
 
 class Bridge:
-    """Shared request handling. Subclasses decide how the executable runs."""
+    """The requests. Subclasses decide how the executable runs."""
 
     def __init__(self, executable: Path):
         self.executable = Path(executable)
 
-    def command(self, arguments: list[str]) -> tuple[list[str], dict]:
+    def request(self, kind: bytes, value: bytes, limit: int) -> bytes | None:
+        """The bridge's answer to one request, or None when it could not give one."""
         raise NotImplementedError
 
-    def finish(self) -> None:
-        """Wait until the bridge's runtime released the prefix."""
-
-    def run(self, arguments: list[str], *, data: bytes | None = None, timeout: float = 120):
-        command, env = self.command(arguments)
-        try:
-            return subprocess.run(command, env=env, input=data, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=timeout)
-        finally:
-            self.finish()
-
-    def _frame(self, mode: str, value: bytes, limit: int, error: str) -> bytes:
-        result = self.run([mode], data=struct.pack('<I', len(value)) + value)
-        payload = None if result.returncode else read_frame(result.stdout, limit)
-        if payload is None:
-            raise BridgeError(error)
-        return payload
-
     def protect(self, value: bytes) -> bytes:
-        return self._frame('--protect-auth-stdin', value, PROTECTED_LIMIT, 'Could not protect a new credential')
+        protected = self.request(b'p', value, PROTECTED_LIMIT)
+        if protected is None:
+            raise BridgeError('Could not protect a new credential')
+        return protected
 
     def unprotect(self, protected: bytes) -> bytes:
-        return self._frame('--unprotect-auth-stdin', protected, PLAIN_LIMIT, 'Could not decrypt the saved credential')
+        value = self.request(b'u', protected, PLAIN_LIMIT)
+        if value is None:
+            raise BridgeError('Could not decrypt the saved credential')
+        return value
 
     def device_id(self) -> bytes:
-        result = self.run(['--pipe-device'])
-        if result.returncode:
+        data = self.request(b'd', b'', DEVICE_LIMIT)
+        if data is None:
             raise BridgeError('Could not initialize or read the device fingerprint')
-        data = result.stdout.strip()
         parsed = json.loads(data)
         if len(parsed) != 23 or any(not isinstance(v, int) for v in parsed.values()):
             raise BridgeError('Unexpected device fingerprint fields')
@@ -134,28 +128,113 @@ class Bridge:
 class WineBridge(Bridge):
     """Linux: the bridge runs with Proton's Wine against Scuffle's prefix.
 
-    UMU does not forward stdin to Windows programs, so short bridge calls use
+    UMU does not forward stdin to Windows programs, so bridge requests use
     Wine directly. On NixOS, Proton's Wine needs an FHS environment such as
     steam-run.
+
+    Starting and stopping Wine takes about a second, and a request a
+    millisecond. A sign-in makes four to ten of them, so it keeps one
+    bridge process for all of them with session().
     """
 
     def __init__(self, executable: Path, prefix: Path, wine: list[str]):
         super().__init__(executable)
         self.prefix, self.wine = Path(prefix), wine
+        self.sessions = 0
+        self.process: subprocess.Popen | None = None
+        self.lock = None
 
     def environment(self) -> dict:
         return os.environ | {'WINEPREFIX': str(self.prefix), 'WINEDEBUG': '-all', 'WOW_BROKER_PIPE': '1'}
 
-    def command(self, arguments):
-        return [*self.wine, str(self.executable), *arguments], self.environment()
+    @contextmanager
+    def session(self):
+        """Keep the bridge's process between the requests made inside."""
+        self.sessions += 1
+        try:
+            yield
+        finally:
+            self.sessions -= 1
+            if not self.sessions:
+                self.release()
 
-    def run(self, arguments, *, data=None, timeout=120):
-        # Separate Wine servers can share a prefix. Serialize bridge calls so a
+    def request(self, kind, value, limit):
+        kept = self.process is not None
+        try:
+            if not kept:
+                self._start()
+            answer = self._exchange(kind + struct.pack('<I', len(value)) + value, limit)
+        except BaseException:
+            self.release()
+            raise
+        if answer is None or not self.sessions:
+            self.release()
+        if answer is None and kept:
+            # The kept process may have died since its last answer. A renewed ticket must not be lost to that.
+            return self.request(kind, value, limit)
+        return answer
+
+    def _start(self) -> None:
+        # Separate Wine servers can share a prefix. Serialize the bridges so a
         # first-run identity is created once.
-        with system.locked_file(self.prefix / '.scuffle-bridge.lock'):
-            return super().run(arguments, data=data, timeout=timeout)
+        lock = system.locked_file(self.prefix / '.scuffle-bridge.lock')
+        lock.__enter__()
+        self.lock = lock
+        self.process = subprocess.Popen([*self.wine, str(self.executable), '--serve'], env=self.environment(),
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, bufsize=0)
 
-    def finish(self):
+    def _exchange(self, request: bytes, limit: int) -> bytes | None:
+        deadline = time.monotonic() + REQUEST_TIMEOUT
+        if not self._write(request, deadline):
+            return None
+        header = self._read(8, deadline)
+        size = struct.unpack_from('<I', header, 4)[0] if len(header) == 8 else 0
+        return read_frame(header + self._read(size, deadline), limit) if 0 < size <= limit else None
+
+    def _write(self, data: bytes, deadline: float) -> bool:
+        """Write all of data, or return False when the bridge ended or did not read it in time."""
+        while data:
+            if not select.select([], [self.process.stdin], [], max(0, deadline - time.monotonic()))[1]:
+                return False
+            try:
+                # A pipe that is ready takes this much without blocking, so the deadline holds.
+                data = data[self.process.stdin.write(data[:select.PIPE_BUF]):]
+            except BrokenPipeError:
+                return False
+        return True
+
+    def _read(self, size: int, deadline: float) -> bytes:
+        """size bytes of the bridge's output, or fewer when it ended or did not answer in time."""
+        data = b''
+        while len(data) < size:
+            if not select.select([self.process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                break
+            more = self.process.stdout.read(size - len(data))
+            if not more:
+                break
+            data += more
+        return data
+
+    def release(self) -> None:
+        """End the kept process, if any, and wait until its Wine has let go of the prefix."""
+        process, self.process = self.process, None
+        lock, self.lock = self.lock, None
+        try:
+            if process is not None:
+                process.stdin.close()       # the bridge exits at the end of its input
+                try:
+                    process.wait(10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                process.stdout.close()
+                self._finish()
+        finally:
+            if lock is not None:
+                lock.__exit__(None, None, None)
+
+    def _finish(self) -> None:
         # Let this Wine server save the registry and exit before another
         # runtime, such as the game's UMU container, opens the prefix.
         wineserver = Path(self.wine[-1]).with_name('wineserver')

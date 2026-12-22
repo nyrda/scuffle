@@ -94,6 +94,7 @@ def save_login():
     def save(vault, owner=None, ticket=b'protected'):
         with vault.adding(owner) as login:
             login.session.write_bytes(ticket)
+        vault.token.write_bytes(ticket)         # and the ticket a renewal saves for the game
         return login
     return save
 

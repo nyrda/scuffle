@@ -45,6 +45,15 @@ artwork.
 The README picture only changes when the window does, so run the script and
 commit the new picture after changing the window.
 
+`tools/measure_launch.py` starts an installed client as Play does and prints
+when each step of the start happened, until the game's process runs. It uses
+the saved sign-in and ends the game again. `--logon` goes on to the character
+list, for which the game's window must be visible:
+
+```sh
+nix develop -c env PYTHONPATH=src python3 tools/measure_launch.py wowf --runs 3
+```
+
 ## Client snapshot
 
 ```sh

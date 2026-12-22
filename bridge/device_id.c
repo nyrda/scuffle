@@ -90,7 +90,7 @@ static uint32_t device_number(unsigned long long n, const char *format) {
     return device_hash(buffer, strlen(buffer));
 }
 
-int pipe_device(void) {
+int device_id_json(char *out, size_t capacity) {
     static const char *names[] = {"RGKY","CPGE","ULNG","SLNG","CNME","UNME","UTCO",
         "CARC","CREV","CLVL","PMEM","PSZE","OVER","CVRA","CFTC","CFTD",
         "CEFC","CEFD","CBRD","CVEN","ANME","ADSC","MAC"};
@@ -183,8 +183,9 @@ int pipe_device(void) {
         value[22] = device_hash(mac, used);
     }
     free(adapters);
-    printf("{ ");
-    for (int i = 0; i < 23; i++) printf("%s\"%s\" : %u", i ? ", " : "", names[i], value[i]);
-    puts(" }");
-    return 0;
+    size_t length = snprintf(out, capacity, "{ ");
+    for (int i = 0; i < 23 && length < capacity; i++)
+        length += snprintf(out + length, capacity - length, "%s\"%s\" : %u", i ? ", " : "", names[i], value[i]);
+    if (length < capacity) length += snprintf(out + length, capacity - length, " }");
+    return length >= capacity;
 }
