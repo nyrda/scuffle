@@ -98,7 +98,7 @@ class SignInPage(Page):
         self.field.setEchoMode(QLineEdit.Password)
         self.field.setPlaceholderText('Paste the address here')
         self.field.returnPressed.connect(lambda: self.take(self.field.text(), explicit=True))
-        submit = QPushButton('Continue')
+        self.submit = submit = QPushButton('Continue')
         submit.setObjectName('primary')
         submit.setDefault(True)
         submit.setFixedWidth(132)
@@ -121,7 +121,7 @@ class SignInPage(Page):
         # Someone who signs in with a password manager or a security key may want their own browser.
         self.switch_button = switch = fixed(QPushButton())
         switch.clicked.connect(self.switch)
-        cancel = fixed(QPushButton('Cancel'), 96)
+        self.cancel = cancel = fixed(QPushButton('Cancel'), 96)
         cancel.clicked.connect(lambda: self.finish(None))
         buttons.addWidget(reopen)
         buttons.addWidget(copy)
@@ -207,6 +207,9 @@ class SignInPage(Page):
             self.show_web()
             self.web.asked = True
             self.web.setFocus()
+
+    def focus_chain(self):
+        return [self.field, self.submit, self.open_button, self.copy_button, self.switch_button, self.cancel]
 
     def focus(self) -> None:
         (self.web if self.embedded else self.field).setFocus()

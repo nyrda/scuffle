@@ -17,6 +17,22 @@ QApplication = QtWidgets.QApplication
 from scuffle.ui import pages  # noqa: E402
 
 
+@pytest.mark.parametrize('environment, expected', [
+    ({}, None),
+    ({'GAMESCOPE_WAYLAND_DISPLAY': 'gamescope-0'}, '1'),
+    ({'GAMESCOPE_WAYLAND_DISPLAY': 'gamescope-0', 'QT_WIDGETS_RHI': '0'}, '0'),
+])
+def test_gamescope_rendering_default_at_qt_startup(monkeypatch, environment, expected):
+    from unittest.mock import patch
+    from scuffle.ui import app as ui
+
+    monkeypatch.setattr(ui.instance, 'claim', lambda request: object())
+    with patch.dict(os.environ, environment, clear=True), patch.object(ui, 'QApplication', side_effect=SystemExit):
+        with pytest.raises(SystemExit):
+            ui.main()
+        assert os.environ.get('QT_WIDGETS_RHI') == expected
+
+
 @pytest.fixture(scope='module')
 def qt():
     application = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -280,6 +296,15 @@ def test_first_run_settings_save_before_a_folder_is_chosen(qt, window):
     page.choices['wowt']['box'].setChecked(True)
     saved = Settings.load()
     assert saved.root == '' and saved.region == 'us' and saved.extra_clients == ['wowt']
+
+
+def test_settings_navigation_works_before_the_next_refresh(qt, window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    window.open_settings()
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Down)
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Down)
+    assert window.settings_page.browse.hasFocus()
 
 
 def test_escape_closes_settings_right_after_opening_them_from_the_sidebar(qt, window):
@@ -616,6 +641,22 @@ def test_with_every_client_hidden_the_list_points_to_the_settings(qt, window):
     assert list(window.client_list.rows) == ['wow'] and not window.client_list.empty.isVisibleTo(window)
 
 
+def test_right_and_keypad_enter_reach_show_clients_with_an_empty_list(qt, window, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from scuffle import catalog
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    window.settings.hidden_clients = [c.code for c in catalog.clients()]
+    window.populate()
+    window.refresh()
+    window.client_list.setFocus()
+    QTest.keyClick(window.client_list, Qt.Key_Right)
+    assert window.client_page.empty_button.hasFocus()
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Enter, Qt.KeypadModifier)
+    assert window.settings_page.isVisible() and window.settings_page.section == 'clients'
+
+
 def test_other_public_clients_stay_collapsed_until_they_are_shown(qt, window):
     import json
     from pathlib import Path
@@ -941,12 +982,15 @@ def bad_launch_options(tmp_path):
     (tmp_path / 'config_dir/settings.json').write_text(json.dumps({'client_launch': {'wow': {'graphics': ['-d3d11']}}}))
 
 
-def test_dropped_launch_options_are_reported_before_the_folder_notice(qt, bad_launch_options, window):
+def test_startup_notices_cannot_hide_folder_setup(qt, bad_launch_options, window):
     banner = window.client_page.banner
     assert 'invalid and were removed' in banner.text.text() and banner.isVisible()
     banner.close_button.click()
-    assert 'Choose an installation folder' in banner.text.text() and banner.isVisible()
-    assert banner.action.text() == 'Choose folder'
+    window.notify('A new version is available', 'info', client='')
+    page = window.client_page
+    assert page.primary.text() == 'Choose folder…' and page.primary.isEnabled()
+    banner.close_button.click()
+    assert page.import_button.isVisible() and page.import_button.isEnabled()
 
 
 def test_launch_options_stay_reachable_while_a_client_downloads(qt, window, tmp_path):
@@ -1456,6 +1500,12 @@ def test_uninstall_confirmation_cancel_and_explicit_choice(qt, window, tmp_path,
     assert 'World of Warcraft' in page.title.text() and '12.0 GB' in page.details.text()
     assert 'shared' in page.details.text() and 'Screenshots' in page.keep.text()
     assert page.keep.isChecked() and 'recommended' in page.keep.text()
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    assert page.cancel.hasFocus()
+    QTest.keyClick(page.cancel, Qt.Key_Escape)
+    assert not requests and window.stack.currentWidget() is window.client_page
+    window.client_page.uninstall_action.trigger()
     page.cancel.click()
     assert not requests and window.stack.currentWidget() is window.client_page
     window.client_page.uninstall_action.trigger()
@@ -1945,6 +1995,28 @@ def test_import_finds_an_installation_and_queues_seeded_installs_for_the_chosen_
     assert window.stack.currentWidget() is window.client_page
 
 
+def test_arrows_select_another_found_installation_and_leave_the_group(qt, window, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from scuffle.imports import Found
+    page = window.import_page
+    page.start('wow', '')
+    window.stack.setCurrentWidget(page)
+    for name in ['First', 'Second']:
+        page.add(Found(path=tmp_path / name, clients={'wow': '_retail_'}))
+    window.refresh()
+    qt.processEvents()
+    first, second = page.group.buttons()
+    first.setFocus()
+    QTest.keyClick(first, Qt.Key_Down)
+    assert second.hasFocus() and page.selected().path == tmp_path / 'Second'
+    QTest.keyClick(second, Qt.Key_Up)
+    assert first.hasFocus() and page.selected().path == tmp_path / 'First'
+    QTest.keyClick(first, Qt.Key_Down)
+    QTest.keyClick(second, Qt.Key_Down)
+    assert page.choose.hasFocus()
+
+
 def test_import_from_a_chosen_folder_explains_a_folder_without_an_installation(qt, window, tmp_path, monkeypatch):
     import time
     from scuffle import imports
@@ -2189,6 +2261,21 @@ def wait_for(qt, condition, seconds=10):
         qt.processEvents()
         time.sleep(0.01)
     return condition()
+
+
+def test_cancelling_a_move_preview_returns_focus_to_move(qt, window, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    window.library.create()
+    window.open_settings()
+    window.settings_page.move_button.click()
+    window.folder_page.path.setText(str(tmp_path / 'other'))
+    window.folder_page.choose_button.click()
+    assert window.move_page.isVisible()
+    QTest.keyClick(qt.focusWidget(), Qt.Key_Escape)
+    assert window.settings_page.move_button.hasFocus()
 
 
 def test_move_takes_the_installation_to_the_chosen_folder_and_the_window_follows(qt, window, tmp_path):
@@ -2927,6 +3014,8 @@ def test_launch_settings_warns_when_no_proton_is_found_or_chosen_is_missing(qt, 
     section.load(Settings(proton=str(tmp_path / 'gone')))
     assert not section.proton_note.isHidden() and 'not found' in section.proton_note.text()
 
+    section.load(Settings())
+    assert section.proton.currentText() == 'No Proton installed'
     build = tmp_path / 'GE-Proton10-3'
     (build / 'files/bin').mkdir(parents=True)
     (build / 'proton').write_text('#!/bin/sh\n')
@@ -2934,8 +3023,28 @@ def test_launch_settings_warns_when_no_proton_is_found_or_chosen_is_missing(qt, 
     found = [Proton(name=build.name, path=build)]
     monkeypatch.setattr(launch_options, 'find_protons', lambda: found)
     monkeypatch.setattr(launch, 'find_protons', lambda: found)
-    section.load(Settings())
+    section.recheck.click()
     assert section.proton_note.isHidden()
+    assert build.name in section.proton.currentText() and section.proton.currentData() == ''
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Proton is only used on Linux')
+def test_opening_launch_settings_retires_a_resolved_proton_notice(qt, window, tmp_path, monkeypatch):
+    from scuffle import launch
+    from scuffle.ui import launch_options
+    from scuffle.runtime import proton
+
+    found = []
+    for module in (launch, launch_options, proton):
+        monkeypatch.setattr(module, 'find_protons', lambda: found)
+    window.clear_notice('')
+    window.collect_startup_notices()
+    window.next_startup_notice()
+    assert window.banner.action.text() == 'Launch settings'
+    found.append(proton.Proton('Proton', tmp_path / 'Proton'))
+    window.open_settings('launch')
+    window.settings_page.close_button.click()
+    assert '' not in window.messages
 
 
 def test_banner_action_runs_its_own_callback_when_another_startup_notice_waits(qt, window):
@@ -3010,11 +3119,323 @@ def test_sign_in_from_sidebar_shows_error_banner_when_launcher_fails(qt, window,
     assert 'No Proton build was found.' in window.client_page.banner.text.text()
 
 
-def test_choosing_folder_on_first_start_preserves_missing_proton_startup_notice(qt, window, tmp_path):
-    window.startup_notices = [
-        (lambda: True, 'No Proton build was found.', 'info', 'Launch settings', lambda: None),
-    ]
-    window.notify('Choose an installation folder before installing a client.', 'info', client='')
-    window.settings.root = str(tmp_path / 'games')
-    window.on_settings_saved()
-    assert 'No Proton build was found.' in window.client_page.banner.text.text()
+def test_first_install_can_be_set_up_and_cancelled_from_the_keyboard(qt, window, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    (tmp_path / 'Games/Scuffle').mkdir(parents=True)
+    window.notify('Proton is needed to play', 'info', client='')
+    window.client_list.select('wow')
+    window.client_list.setFocus()
+    page, picker = window.client_page, window.folder_page
+
+    def press(key):
+        QTest.keyClick(qt.focusWidget(), key)
+        qt.processEvents()
+
+    press(Qt.Key_Right)
+    assert page.primary.hasFocus()
+    press(Qt.Key_Return)
+    assert picker.choose_button.hasFocus()
+    assert Path(picker.path.text()) == tmp_path / 'Games/Scuffle 2'
+    press(Qt.Key_Tab)
+    assert window.settings_button.hasFocus()
+    press(Qt.Key_Escape)
+    assert page.primary.hasFocus() and not window.library
+    press(Qt.Key_Return)
+    press(Qt.Key_Return)
+    assert window.library.root == tmp_path / 'Games/Scuffle 2'
+    assert window.selected() == 'wow' and not window.downloads.jobs
+    assert page.primary.hasFocus() and page.primary.text() == 'Install'
+    assert page.banner.text.text() == 'Proton is needed to play'
+    press(Qt.Key_Right)
+    assert page.import_button.hasFocus()
+    press(Qt.Key_Left)
+    press(Qt.Key_Escape)
+    assert window.client_list.hasFocus() and window.selected() == 'wow'
+
+
+def test_first_start_suggests_an_existing_library_after_losing_settings(qt, window, tmp_path, monkeypatch):
+    from scuffle.library import Library
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    (tmp_path / 'Games/Scuffle/.scuffle').mkdir(parents=True)   # no library identity
+    library = Library(tmp_path / 'Games/Scuffle 2')
+    library.create()
+    window.client_page.primary.click()
+    assert window.folder_page.path.text() == str(library.root)
+    window.folder_page.choose_button.click()
+    assert window.library.root == library.root and not window.downloads.jobs
+
+
+def test_recovering_a_library_keeps_import_open_for_the_other_clients(qt, window, tmp_path, monkeypatch):
+    from scuffle import imports
+    from scuffle.library import Library, atomic_json
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(imports, 'default_places', lambda: [])
+    monkeypatch.setattr(window.updates, 'check', lambda: None)
+    library = Library(tmp_path / 'Scuffle')
+    library.create()
+    atomic_json(library.client_dir('wow') / 'state.json', {
+        'product': 'wow', 'version': '1.0', 'region': 'eu', 'locale': 'enUS', 'folder': '_retail_',
+        'version_record': {'BuildConfig': 'ab', 'CDNConfig': 'cd', 'VersionsName': '1.0'},
+        'cdn_record': {'Path': 'test', 'Hosts': 'test'},
+    })
+    window.client_list.select('wow')
+    window.client_page.import_button.click()
+    window.folder_page.choose_button.click()
+    assert window.library.root == library.root
+    assert window.import_page.isVisible() and window.import_flow.reason('wow') == 'installed'
+
+
+def test_change_folder_follows_the_queue_while_the_error_is_visible(qt, window, tmp_path):
+    from scuffle.downloads import FAILED, PAUSED, Job
+    window.settings.root = str(tmp_path / 'full')
+    window.open_library()
+    window.client_list.select('wow')
+    job = Job('wow', 'install', status=FAILED, error='Not enough free space')
+    window.downloads.jobs.append(job)
+    window.on_job(job)
+    assert window.banner.action.isVisible()
+    other = Job('wowf', 'install', status=PAUSED)
+    window.downloads.jobs.append(other)
+    window.on_job(other)
+    assert window.banner.text.text() == job.error and not window.banner.action.isVisible()
+    window.downloads.remove(other.client)
+    assert window.banner.action.isVisible()
+
+
+def test_import_on_first_start_chooses_a_destination_then_a_source(qt, window, tmp_path, monkeypatch):
+    from scuffle import imports
+    monkeypatch.setattr(imports.Search, '__iter__', lambda self: iter([]))
+    window.client_list.select('wowf')
+    window.client_page.import_button.click()
+    picker = window.folder_page
+    assert picker.isVisible() and 'copy' in picker.title_label.text()
+    picker.path.setText(str(tmp_path / 'games'))
+    picker.choose_button.click()
+    page = window.import_page
+    assert page.isVisible() and page.code == 'wowf'
+    assert page.title.text() == 'Import World of Warcraft clients'
+    assert window.library.root == tmp_path / 'games' and not window.downloads.jobs
+    page.cancel.click()
+    assert window.client_page.isVisible() and window.selected() == 'wowf'
+
+
+def test_folder_error_tracks_the_selected_path(qt, window, tmp_path):
+    window.client_page.primary.click()
+    page = window.folder_page
+    parent = tmp_path / 'parent'
+    (parent / 'other').mkdir(parents=True)
+    page.show_path(parent)
+    page.choose_button.click()
+    assert page.problem.isVisible()
+    page.create.click()
+    assert not page.problem.isVisible() and Path(page.path.text()) == parent / 'Scuffle'
+    page.show_path(parent)
+    page.choose_button.click()
+    assert page.problem.isVisible()
+    page.tree.setCurrentIndex(page.model.index(str(parent / 'other')))
+    assert not page.problem.isVisible()
+
+
+def test_changing_libraries_clears_failed_jobs_but_keeps_global_notices(qt, window, tmp_path):
+    from scuffle.downloads import FAILED, Job
+    window.settings.root = str(tmp_path / 'full')
+    window.open_library()
+    window.client_list.select('wow')
+    failed = Job('wow', 'install', status=FAILED, error='Not enough free space')
+    window.downloads.jobs.append(failed)
+    window.notify('A new version is available', 'info', client='')
+    window.on_job(failed)
+    assert window.banner.action.text() == 'Change folder'
+    window.open_settings()
+    window.settings_page.set_root(str(tmp_path / 'empty'))
+    window.show_client_page()
+    assert window.library.root == tmp_path / 'empty'
+    assert window.banner.text.text() == 'A new version is available'
+    assert window.client_page.primary.text() == 'Install'
+
+
+def test_backing_out_of_changing_the_install_folder_keeps_the_retry(qt, window, tmp_path):
+    from scuffle.downloads import FAILED, Job
+    window.settings.root = str(tmp_path / 'full')
+    window.open_library()
+    window.client_list.select('wow')
+    job = Job('wow', 'install', status=FAILED, error='Not enough free space')
+    window.downloads.jobs.append(job)
+    window.on_job(job)
+    window.banner.action.click()
+    window.folder_page.cancel.click()
+    assert window.downloads.job('wow') is job and window.banner.isVisible()
+    window.banner.action.click()
+    window.folder_page.path.setText(str(tmp_path / 'empty'))
+    window.folder_page.choose_button.click()
+    window.on_job(job)       # a late signal from the old worker
+    assert window.library.root == tmp_path / 'empty'
+    assert window.banner.text.text() != job.error or not window.banner.isVisible()
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux joystick interface')
+def test_controller_press_reaches_the_window_once_and_releases_on_focus_loss(qt, window, monkeypatch, tmp_path):
+    import fcntl
+    import struct
+    from scuffle.ui.gamepad import Gamepads
+
+    # A FIFO supplies real nonblocking reads. The button indices are deliberately nonstandard.
+    path = tmp_path / 'js3'
+    os.mkfifo(path)
+    glob = Path.glob
+    monkeypatch.setattr(Path, 'glob', lambda self, pattern: [path] if self == Path('/dev/input') else glob(self, pattern))
+    maps = {0x84006a34: struct.pack('=512H', 0x131, 0x130, *([0] * 510)), 0x80406a32: bytes([1, 16, 17])}
+    monkeypatch.setattr(fcntl, 'ioctl', lambda fd, request, size: maps[request])
+    window.client_list.setFocus()
+    pads = Gamepads(window)
+    pads.poll()
+    with path.open('wb', buffering=0) as writer:
+        def send(*events):
+            writer.write(b''.join(struct.pack('=IhBB', 0, *event) for event in events))
+            pads.poll()
+            qt.processEvents()
+
+        send((1, 0x81, 1), (0, 1, 1), (8000, 2, 0))   # A held on activation and stick drift
+        assert window.client_list.hasFocus()
+        send(*([(0, 2, 0)] * 64), (32767, 2, 1), (0, 2, 1))  # right after a full read
+        assert window.client_page.primary.hasFocus()
+        send((1, 1, 1))
+        send((1, 1, 1))                               # no second confirm while held
+        assert window.folder_page.choose_button.hasFocus() and not window.library
+        send((1, 1, 0))                               # B
+        assert window.client_page.primary.hasFocus() and not window.library
+        window.open_settings('general')
+        page = window.settings_page
+        page.region.setFocus()
+        region = window.settings.region
+        send((32767, 2, 2), (0, 2, 2))                # D-pad down
+        assert page.locale.hasFocus() and window.settings.region == region
+        send((-32767, 2, 2), (0, 2, 2))
+        assert page.region.hasFocus()
+        send((0, 1, 1), (1, 1, 1), (0, 1, 1))
+        assert page.region.view().isVisible()
+        send((0, 1, 0), (1, 1, 0), (0, 1, 0))
+        assert not page.region.view().isVisible()
+        window.open_settings('downloads')
+        page.limit.setFocus()
+        limit = page.limit.value()
+        send((32767, 2, 2), (0, 2, 2))
+        assert page.workers.hasFocus() and page.limit.value() == limit
+        workers = page.workers.value()
+        send((32767, 2, 1), (0, 2, 1))
+        assert page.workers.value() == workers + 1
+        window.hide()
+        qt.processEvents()
+        assert not pads.timer.isActive()
+        with pytest.raises(BrokenPipeError):
+            writer.write(b'x')
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Wayland')
+def test_controller_confirms_without_filtering_webengine_events(qt, window, monkeypatch):
+    from PySide6.QtCore import Qt, QTimer
+    from scuffle.ui.gamepad import Gamepads
+    # Qt WebEngine owns native objects a Python application-wide filter cannot wrap.
+    # Catch such a filter at registration, before it could crash this test process.
+    filters = []
+    monkeypatch.setattr(qt, 'installEventFilter', filters.append)
+    monkeypatch.setattr(QApplication, 'platformName', staticmethod(lambda: 'wayland'))
+    pads = Gamepads(window)
+    pads.timer.stop()
+
+    def press(key):
+        monkeypatch.setattr(pads.devices, 'presses', lambda: [key])
+        pads.poll()
+        qt.processEvents()
+        assert not filters
+
+    window.client_page.primary.setFocus()
+    press(Qt.Key_Return)
+    assert window.folder_page.isVisible()
+    press(Qt.Key_Escape)
+    assert window.client_page.isVisible()
+    menu = window.client_page.more.menu()
+    window.client_page.more.setFocus()
+    shown = []
+
+    def dismiss():
+        shown.append(menu.isVisible())
+        menu.close()
+
+    menu.aboutToShow.connect(lambda: QTimer.singleShot(0, dismiss))
+    press(Qt.Key_Return)
+    assert wait_for(qt, lambda: shown) and shown == [True]
+    window.open_settings()
+    window.settings_page.region.setFocus()
+    press(Qt.Key_Return)
+    assert window.settings_page.region.view().isVisible()
+    press(Qt.Key_Escape)
+    assert not window.settings_page.region.view().isVisible()
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Wayland')
+def test_mouse_reopens_a_normal_popup_after_controller_selection(qt, window, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from scuffle.ui.gamepad import Gamepads
+
+    monkeypatch.setattr(QApplication, 'platformName', staticmethod(lambda: 'wayland'))
+    pads = Gamepads(window)
+    pads.timer.stop()
+    window.open_settings()
+    region = window.settings_page.region
+    region.setFocus()
+    popup = region.view().window()
+
+    def press(key):
+        keys = iter([key])
+        monkeypatch.setattr(pads.devices, 'presses', lambda: keys)
+        pads.poll()
+        qt.processEvents()
+
+    before = region.currentIndex()
+    press(Qt.Key_Return)
+    assert popup.isVisible() and popup.windowHandle().type() == Qt.ToolTip
+    press(Qt.Key_Up if before else Qt.Key_Down)
+    press(Qt.Key_Return)
+    assert not popup.isVisible() and region.currentIndex() != before
+    QTest.mouseClick(region, Qt.LeftButton)
+    assert popup.isVisible() and popup.windowHandle().type() == Qt.Popup
+    region.hidePopup()
+
+
+def test_xinput_only_the_transition_to_pressed_counts(qt, monkeypatch):
+    import ctypes
+    import struct
+    from PySide6.QtCore import Qt
+    from scuffle.ui.gamepad import WindowsPads
+
+    class XInput:
+        buttons = 0x1000
+        x = 0
+
+        def XInputGetState(self, slot, state):
+            if slot != 2:
+                return 1167  # ERROR_DEVICE_NOT_CONNECTED
+            state.raw = struct.pack('=IHBBhhhh', 0, self.buttons, 0, 0, self.x, 0, 0, 0)
+            return 0
+
+    device = XInput()
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda name: device, raising=False)
+    pads = WindowsPads()
+    assert not list(pads.presses())
+    device.buttons = 0
+    device.x = 28000
+    assert list(pads.presses()) == [Qt.Key_Right]
+    device.x = 17000
+    assert not list(pads.presses())
+    device.x = 19000
+    assert not list(pads.presses())        # drift near the threshold is not another press
+    device.buttons = 0x1000
+    assert list(pads.presses()) == [Qt.Key_Return]
+    assert not list(pads.presses())
+    pads.close()
+    assert not list(pads.presses())

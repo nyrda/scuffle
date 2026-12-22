@@ -2,21 +2,22 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QVBoxLayout
 
 from ... import catalog
 from ..style import size_text
 from ..widgets import fixed, label
-from .base import PAGE_MARGINS
+from .base import PAGE_MARGINS, Page
 
 
-class UninstallPage(QWidget):
+class UninstallPage(Page):
     """An explicit confirmation, kept separate from the client's play controls."""
     confirmed = Signal()
     cancelled = Signal()
 
     def __init__(self):
         super().__init__()
+        self.on_escape(self.cancelled.emit)
         self.code = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(*PAGE_MARGINS)

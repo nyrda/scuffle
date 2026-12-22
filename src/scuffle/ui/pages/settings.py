@@ -19,6 +19,7 @@ from ..launch_options import LaunchSettings
 from ..style import SPACING, size_text
 from ..widgets import Segmented, fixed, label
 from .base import GUTTER, PAGE_MARGINS, ROW_WIDTH, Page, card, column, number_margins, row, scrolling, speed_limit_box
+from .folder import suggested_folder
 
 
 class FolderField(QLineEdit):
@@ -505,7 +506,7 @@ class SettingsPage(Page):
         self._loading = True
         self.settings = settings
         self.root.setText(settings.root)
-        self.root.setCursorPosition(0)
+        self.root.end(False)
         self.region.setCurrentIndex(max(0, self.region.findData(settings.region)))
         self.locale.setCurrentIndex(max(0, self.locale.findData(settings.locale)))
         self.show_other.setChecked(settings.show_other_clients)
@@ -572,7 +573,7 @@ class SettingsPage(Page):
     def show_root(self, folder: str) -> None:
         """Show a folder that is already saved, such as where a move put the installation."""
         self.root.setText(folder)
-        self.root.setCursorPosition(0)
+        self.root.end(False)
         self.update_free()
 
     def update_free(self, *_):
@@ -586,11 +587,11 @@ class SettingsPage(Page):
         self.free.setVisible(bool(parts))
 
     def choose_root(self):
-        self.choose_folder.emit(self.root.text() or str(Path.home()))
+        self.choose_folder.emit(self.root.text() or str(suggested_folder()))
 
     def set_root(self, folder: str):
         self.root.setText(folder)
-        self.root.setCursorPosition(0)
+        self.root.end(False)
         if self.settings is not None and not self._loading:
             self.settings.root = folder
         self.apply()

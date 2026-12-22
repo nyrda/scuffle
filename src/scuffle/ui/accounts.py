@@ -14,6 +14,7 @@ from .widgets import label
 
 
 class Accounts(Part):
+    menu_opening = Signal(object)
     sign_in_requested = Signal(str, object)     # the address, and the browser session kept for the account
 
     def __init__(self, window):
@@ -94,6 +95,7 @@ class Accounts(Part):
         if menu is None:
             self.sign_in()
         else:
+            self.menu_opening.emit(menu)
             menu.exec(self.button.mapToGlobal(QPoint(0, self.button.height())))
 
     def menu(self) -> QMenu | None:
@@ -151,6 +153,7 @@ class Accounts(Part):
     def choose_game_account(self) -> None:
         menu = self.game_account_menu()
         if menu is not None:
+            self.menu_opening.emit(menu)
             menu.exec(self.game_account_button.mapToGlobal(QPoint(0, self.game_account_button.height())))
 
     def game_account_menu(self) -> QMenu | None:

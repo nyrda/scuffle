@@ -30,14 +30,10 @@ class ImportPage(Page):
         self.balance(outer)
         content = self.centre(column(outer))
         content.setSpacing(10)
-        self.title = label('', 'pagetitle', wrap=True)
+        self.title = label('Import World of Warcraft clients', 'pagetitle', wrap=True)
         content.addWidget(self.title)
-        content.addWidget(label('Scuffle copies the game content from an installation you already have, such as '
-                                'Battle.net\'s, and downloads only what it lacks. It only reads that installation '
-                                'and never changes, moves or deletes anything in it, so Battle.net can keep using it. '
-                                'Importing needs enough free disk space for the copied content until you remove '
-                                'the old copy.',
-                                'muted', wrap=True))
+        content.addWidget(label('Scuffle leaves the original installation untouched. You’ll need enough free disk space '
+                                'for a separate copy. Only missing content is downloaded.', 'muted', wrap=True))
         content.addSpacing(6)
         content.addWidget(label('FOUND INSTALLATIONS', 'group'))
         self.status = label('', 'small', wrap=True)
@@ -90,7 +86,6 @@ class ImportPage(Page):
 
     def start(self, code: str, searching: str) -> None:
         self.code = code
-        self.title.setText(f'Import {catalog.get(code).label}')
         for button in self.group.buttons():
             self.group.removeButton(button)
         while self.cards.count():

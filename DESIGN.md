@@ -490,10 +490,25 @@ through it.
 | `move_flow` | the offer and the outcome of moving the installation folder |
 | `self_update` | the newer Scuffle release and how far its update is |
 | `start_requests` | the starts a shortcut asked for and the ones waiting for a game |
+| `navigation` | the keyboard actions on controls in the page’s focus chain |
+| `gamepad` | the controllers and which controls are already held |
 | `background` | the tray icon and whether the window is hidden in it |
 
 A part that starts worker threads has signals of its own for their results.
 The window's own workers answer through `Bus`.
+
+On first use the client page offers **Choose folder…** and **Import…** even
+when a notice is showing. Both use the normal destination picker. Confirming
+the folder returns to the selected client for **Install**, or continues to
+the source picker for an import. Changing libraries clears failures belonging
+to the old queue.
+
+While the window has focus, gamepads send key events to the focused control
+or its open menu. Linux reads the joystick device's axis and button maps.
+Windows compares XInput snapshots. Both ignore controls held when the
+window gains focus. Arrow keys move between buttons in Tab order, except
+where a group uses them to select an option. Text fields, trees and lists
+keep their native editing and selection keys.
 
 `ui/pages/` has one module for each page, and `pages/base.py` holds what they
 share. A page shows what the window gives it and says through signals what the
@@ -1048,8 +1063,7 @@ launch option is set, the message says the options may be the cause, since the
 wrappers' output is not kept.
 
 Invalid launch options in the settings file are dropped and reported in the
-window instead of stopping the start. The report comes before the notice to
-choose an installation folder.
+window instead of stopping the start. The report comes before the Proton notice.
 
 ## Shortcuts
 
