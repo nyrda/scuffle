@@ -776,6 +776,7 @@ session/
   history.jsonl         credential events, without credentials or account ids
   active                the key of the active login
   game-token.dpapi      the game ticket, only between a renewal and the game's start
+  .launch-*             what one launch and its bridge tell each other, with the game ticket in .ticket
   logins/<key>/
     session.dpapi       the renewable ticket, protected with DPAPI
     web-session.dpapi   the sign-in window's cookies for this account, protected with DPAPI
@@ -917,11 +918,19 @@ shorten it.
   therefore takes it when the first line of the search is in the run's log.
 
 The game starts ahead only with a saved session and no game running, since a
-game that joins a container does not take the lock. When Proton did not wait,
-the bridge finds no ticket and ends, and the launch starts the game as without
-this. When the sign-in fails or needs the user, or the WoW account changed with
-the renewal, Scuffle ends the waiting container before Wine starts in it. If
-Scuffle itself ends, the lock goes with it and the bridge finds no ticket.
+game that joins a container does not take the lock. The lock is not what keeps
+a game from starting too early. The renewal saves the game's ticket as
+`game-token.dpapi`, and only when the sign-in is done does it move to the name
+this launch's bridge was given. A bridge that did not wait finds no ticket and
+ends, and the launch then starts the game as without this. The same holds when
+Scuffle ends in the middle of a sign-in and the lock goes with it.
+
+When the sign-in fails or needs the user, when the logon is still in the login
+queue after ten seconds, or when the WoW account changed with the renewal,
+Scuffle ends the waiting container before Wine starts in it. For the user and
+the queue it ends the kept bridge too, and the next request starts another. A
+kept bridge that died while idle is replaced the same way, so a renewed ticket
+is not lost to it.
 
 `scuffle.log` says for each launch how long the sign-in, the start of the
 game's process and its logon took. `tools/measure_launch.py` shows every step.

@@ -213,7 +213,7 @@ static int close_game(const WCHAR *executable, int force) {
 /* Write one WBC1 frame, or an empty WBC0 frame for a request that failed. */
 static int write_frame(const void *data, DWORD size) {
     int ok = fwrite(size ? "WBC1" : "WBC0", 1, 4, stdout) == 4 && fwrite(&size, 1, 4, stdout) == 4
-        && fwrite(data, 1, size, stdout) == size;
+        && (!size || fwrite(data, 1, size, stdout) == size);
     return fflush(stdout) == 0 && ok;
 }
 
@@ -239,8 +239,9 @@ static int serve(void) {
     DWORD size;
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
-    /* Unbuffered, so no copy of a ticket stays in the C library's own buffer. */
+    /* Unbuffered, so no copy of a ticket stays in the C library's own buffers. */
     setvbuf(stdin, NULL, _IONBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
     while (ok && (request = fgetc(stdin)) != EOF) {
         if (fread(&size, 1, 4, stdin) != 4 || size > sizeof(buffer) || fread(buffer, 1, size, stdin) != size) {
             ok = 0;

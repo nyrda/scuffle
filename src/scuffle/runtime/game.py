@@ -81,7 +81,7 @@ class LinuxRuntime(GameRuntime):
     def start_ahead(self, executable, arguments, token, ack, *, log=None, **options):
         if log is None or not (self.prefix / 'system.reg').is_file():
             return None
-        return AheadStart(self.start(executable, arguments, token, ack, log=log, **options), log, self.prefix)
+        return AheadStart(lambda: self.start(executable, arguments, token, ack, log=log, **options), log, self.prefix)
 
     def environment(self) -> dict:
         env = os.environ.copy()
@@ -111,6 +111,8 @@ class LinuxRuntime(GameRuntime):
         if extra.get('PROTON_LOG', '0') not in ('', '0') and 'WINEDEBUG' not in extra:
             # Proton picks its log channels only when WINEDEBUG is unset.
             env.pop('WINEDEBUG', None)
+        # The start ahead of the sign-in follows umu's progress in the run's log.
+        env['UMU_LOG'] = 'info'
         env.update(extra)
         # Every game runs in one container, with one wineserver for the prefix. A game that starts
         # while another runs joins its container through umu's launcher service. Each container's

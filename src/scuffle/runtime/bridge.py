@@ -159,8 +159,9 @@ class WineBridge(Bridge):
                 self.release()
 
     def request(self, kind, value, limit):
+        kept = self.process is not None
         try:
-            if self.process is None:
+            if not kept:
                 self._start()
             answer = self._exchange(kind + struct.pack('<I', len(value)) + value, limit)
         except BaseException:
@@ -168,6 +169,9 @@ class WineBridge(Bridge):
             raise
         if answer is None or not self.sessions:
             self.release()
+        if answer is None and kept:
+            # The kept process may have died since its last answer. A renewed ticket must not be lost to that.
+            return self.request(kind, value, limit)
         return answer
 
     def _start(self) -> None:
@@ -182,13 +186,23 @@ class WineBridge(Bridge):
 
     def _exchange(self, request: bytes, limit: int) -> bytes | None:
         deadline = time.monotonic() + REQUEST_TIMEOUT
-        try:
-            self.process.stdin.write(request)
-        except BrokenPipeError:
+        if not self._write(request, deadline):
             return None
         header = self._read(8, deadline)
         size = struct.unpack_from('<I', header, 4)[0] if len(header) == 8 else 0
         return read_frame(header + self._read(size, deadline), limit) if 0 < size <= limit else None
+
+    def _write(self, data: bytes, deadline: float) -> bool:
+        """Write all of data, or return False when the bridge ended or did not read it in time."""
+        while data:
+            if not select.select([], [self.process.stdin], [], max(0, deadline - time.monotonic()))[1]:
+                return False
+            try:
+                # A pipe that is ready takes this much without blocking, so the deadline holds.
+                data = data[self.process.stdin.write(data[:select.PIPE_BUF]):]
+            except BrokenPipeError:
+                return False
+        return True
 
     def _read(self, size: int, deadline: float) -> bytes:
         """size bytes of the bridge's output, or fewer when it ended or did not answer in time."""

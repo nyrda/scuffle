@@ -17,7 +17,7 @@ from scuffle import events, launch
 from scuffle.auth.bgs import CredentialRejected
 from scuffle.auth.vault import Vault
 from scuffle.runtime import game
-from scuffle.runtime.bridge import BridgeError, WineBridge
+from scuffle.runtime.bridge import BridgeError
 from scuffle.runtime.proton import Proton
 from scuffle.settings import Settings
 
@@ -43,7 +43,7 @@ event('bridge ends')
 # umu-run holds pfx.lock for a moment, looks for a container and starts Proton, which takes the
 # lock before anything else. The bridge in the container needs the ticket to start the game.
 UMU = """#!PYTHON
-import fcntl, json, os, sys, time
+import fcntl, json, os, subprocess, sys, time
 def event(text):
     with open(os.environ['EVENTS'], 'a') as out:
         out.write(text + '\\n')
@@ -54,12 +54,16 @@ event(f'umu-run {os.getpid()}')
 print('INFO: Failed to find bus name com.steampowered.App0 (retry 1)', flush=True)
 time.sleep(0.5)
 if 'NO_PREFIX_LOCK' not in os.environ:
+    child = subprocess.Popen(['sleep', '60'], start_new_session=True)
+    event(f'child {child.pid}')
     event('Proton waits')
     fcntl.flock(lock, fcntl.LOCK_EX)
 token, ack = (path[2:].replace('\\\\', '/') for path in sys.argv[3:5])
 if not os.path.exists(token):
     event('no ticket')
     sys.exit(1)
+if 'NO_PREFIX_LOCK' not in os.environ:
+    child.kill()
 account = sys.argv[6] if sys.argv[5] == '--game-account' else None
 event(f'game as {account}')
 with open(ack, 'w') as out:
@@ -91,15 +95,22 @@ class Library:
         return self.root / 'Wow.exe'
 
 
+def running(pid: int) -> bool:
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except OSError:
+        return False
+
+
 class Machine:
     def __init__(self, folder: Path):
         self.log, self.prefix = folder / 'events', folder / 'prefix'
         self.prefix.mkdir()
         (self.prefix / 'system.reg').touch()        # an existing prefix
-        wine = self.program(folder / 'proton/files/bin/wine', WINE)
-        self.bridge = WineBridge(folder / 'bridge.exe', self.prefix, [str(wine)])
+        self.program(folder / 'proton/files/bin/wine', WINE)
         umu = self.program(folder / 'umu-run', UMU)
         self.runtime = game.LinuxRuntime(folder / 'bridge.exe', self.prefix, Proton('GE', folder / 'proton'), umu)
+        self.bridge = self.runtime.bridge
         self.vault = Vault(folder / 'session', self.runtime.bridge)
         self.launcher = launch.Launcher(Settings(), Library(folder), runtime=self.runtime, vault=self.vault)
 
@@ -122,9 +133,17 @@ class Machine:
     def umu_runs(self) -> list[int]:
         return [int(event.split()[1]) for event in self.events() if event.startswith('umu-run')]
 
+    def container_is_gone(self) -> bool:
+        """No umu-run, no child of it in a session of its own, and the prefix's lock is free."""
+        started = [int(event.split()[1]) for event in self.events() if event.startswith(('umu-run', 'child'))]
+        return bool(started) and not any(map(running, started)) and self.prefix_is_free()
+
     def prefix_is_free(self) -> bool:
         with open(self.prefix / 'pfx.lock', 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
         return True
 
 
@@ -151,9 +170,9 @@ def renewal(machine, accounts=(MAIN,), until='Proton waits'):
 def test_the_container_starts_during_the_sign_in_and_its_wine_waits_for_the_end_of_it(machine, monkeypatch):
     monkeypatch.setattr(launch, 'renew', renewal(machine))
     machine.launcher.play('wowf', sign_in=None)
-    [umu] = machine.umu_runs()
+    assert len(machine.umu_runs()) == 1
     # Wine opens the prefix twice in a launch, for the sign-in and in the container, never at once.
-    order = [event for event in machine.events() if event != f'umu-run {umu}']
+    order = [event for event in machine.events() if not event.startswith(('umu-run', 'child'))]
     assert sorted(order[:2]) == ['Proton waits', 'bridge starts']
     assert order[2:] == ['bridge ends', 'game as WANDERER']
 
@@ -165,9 +184,7 @@ def test_a_failed_sign_in_ends_the_container_without_the_game(machine, monkeypat
     monkeypatch.setattr(launch, 'renew', renew)
     with pytest.raises(launch.LaunchError, match='did not answer'):
         machine.launcher.play('wowf', sign_in=None)
-    [umu] = machine.umu_runs()
-    assert not Path(f'/proc/{umu}').exists() and machine.prefix_is_free()
-    assert machine.events()[-1] == 'Proton waits'
+    assert machine.container_is_gone() and machine.events()[-1] == 'Proton waits'
     assert not list((events.folder() / events.GAME_LOGS).iterdir())     # the kept logs are those of games
 
 
@@ -178,9 +195,7 @@ def test_nothing_is_kept_waiting_while_the_user_signs_in(machine, monkeypatch):
         raise CredentialRejected('BGS logon completed with status 3')
 
     def sign_in(url, web_session):
-        [umu] = machine.umu_runs()
-        assert not Path(f'/proc/{umu}').exists() and machine.prefix_is_free()
-        assert machine.events()[-1] == 'bridge ends'
+        assert machine.container_is_gone() and machine.events()[-1] == 'bridge ends'
         raise RuntimeError('the user cancelled')
     monkeypatch.setattr(launch, 'renew', rejected)
     monkeypatch.setattr(launch, 'login', lambda vault, host, version, ask, queue: ask('https://eu.battle.net'))
@@ -203,10 +218,63 @@ def test_an_account_list_that_changed_in_the_renewal_decides_the_games_account(m
     assert games == ['game as WoW1']
 
 
-def test_a_bridge_that_ends_early_fails_its_request_and_the_next_one_gets_a_new_bridge(machine):
+def test_a_container_that_did_not_wait_never_gets_the_ticket_of_an_unfinished_sign_in(machine, monkeypatch):
+    # The game's ticket is saved before the WoW accounts are read, which takes a request to Battle.net.
+    monkeypatch.setenv('NO_PREFIX_LOCK', '1')
+
+    def renew(login, *args):
+        login.save_game_token(b'game')
+        machine.wait_for('no ticket')
+        login.save_accounts(OWNER, [SECOND])
+    monkeypatch.setattr(launch, 'renew', renew)
+    machine.launcher.play('wowf', sign_in=None)
+    assert [event for event in machine.events() if event.startswith('game')] == ['game as WoW1']
+
+
+def test_a_login_queue_ends_the_waiting_container_and_the_game_starts_after_it(machine, monkeypatch):
+    def renew(login, host, version, queue):
+        queue(1, 0)             # every logon passes through the queue, most of them at once
+        machine.wait_for('Proton waits')
+        assert not machine.prefix_is_free()
+        monkeypatch.setattr(launch, 'QUEUE_PATIENCE', 0)
+        queue(5000, 0)
+        assert machine.container_is_gone()
+        login.save_game_token(b'game')
+    monkeypatch.setattr(launch, 'renew', renew)
+    play = machine.launcher.play('wowf', sign_in=None)
+    play.wait()
+    assert len(machine.umu_runs()) == 2 and machine.events()[-1] == 'game as WANDERER'
+
+
+def test_a_bridge_that_died_while_idle_does_not_cost_the_renewed_ticket(machine):
+    [login] = machine.vault.logins()
+    with machine.bridge.session():
+        assert login.load_session() == b'ticket'
+        machine.bridge.process.kill()       # while Battle.net uses up the ticket
+        machine.bridge.process.wait()
+        login.save_session(b'next')
+    assert login.load_session() == b'next'
+
+
+def test_a_request_larger_than_a_pipe_is_answered(machine):
+    value = bytes(range(256)) * 256
+    assert machine.bridge.request(b'p', value, len(value)) == value[::-1]
+
+
+def test_a_request_the_bridge_cannot_answer_fails_and_the_next_one_works(machine):
     with machine.bridge.session():
         assert machine.bridge.protect(b'abc') == b'cba'
         with pytest.raises(BridgeError, match='protect'):
             machine.bridge.protect(b'eid')
         assert machine.bridge.unprotect(b'cba') == b'abc'
-    assert machine.events().count('bridge starts') == 2 == machine.events().count('bridge ends')
+    assert machine.events().count('bridge starts') == machine.events().count('bridge ends')
+
+
+def test_a_start_that_ends_with_an_unreadable_answer_fails_at_once(machine, monkeypatch):
+    monkeypatch.setattr(launch, 'renew', renewal(machine))
+    umu = machine.runtime.umu
+    umu.write_text(umu.read_text().replace("json.dump({'game_started': True}, out)", "out.write('{'); sys.exit(1)"))
+    began = time.monotonic()
+    with pytest.raises(launch.LaunchError, match='did not start'):
+        machine.launcher.play('wowf', sign_in=None)
+    assert time.monotonic() - began < 20

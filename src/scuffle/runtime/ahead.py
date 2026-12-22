@@ -2,7 +2,10 @@
 
 umu-run needs about six seconds before it starts Proton, most of them asleep while it looks for a
 container to join. Proton takes the prefix's pfx.lock before it touches the prefix or starts Wine.
-Scuffle holds that lock until the game's ticket is saved, so the two never use the prefix at once.
+Scuffle holds that lock until the sign-in is done, so the two never use the prefix at once.
+
+A Proton that does not wait does no harm either. The game's ticket gets to where its bridge looks
+only once the sign-in is done, and a bridge without a ticket ends without starting the game.
 """
 from __future__ import annotations
 
@@ -11,6 +14,8 @@ from pathlib import Path
 import signal
 import subprocess
 import threading
+import time
+from typing import Callable
 
 from .. import system
 
@@ -22,10 +27,11 @@ SEARCHING = b'Failed to find bus name'
 class AheadStart:
     """A started umu-run whose Proton waits for go()."""
 
-    def __init__(self, process: subprocess.Popen, log: Path, prefix: Path):
-        self.process, self.log = process, log
+    def __init__(self, start: Callable[[], subprocess.Popen], log: Path, prefix: Path):
+        self.log = log
         self.over = threading.Event()
         self.handle = open(prefix / 'pfx.lock', 'ab')       # noqa: SIM115, go() closes it
+        self.process = start()
         self.holder = threading.Thread(target=self._hold, name='scuffle-ahead', daemon=True)
         self.holder.start()
 
@@ -33,11 +39,15 @@ class AheadStart:
         """Take the lock once umu-run is past its own use of it. Taken sooner, umu-run would wait too."""
         while not self.over.wait(0.05) and self.process.poll() is None:
             try:
-                if SEARCHING in self.log.read_bytes():
-                    system.lock(self.handle, blocking=False)
-                    return
-            except OSError:         # LockBusy too
+                searching = SEARCHING in self.log.read_bytes()
+            except OSError:
                 continue
+            if searching:
+                try:
+                    system.lock(self.handle, blocking=False)
+                except system.LockBusy:
+                    pass            # Proton has it already, so it cannot be held back any more
+                return
 
     def go(self) -> bool:
         """Let Proton start Wine and the game. False when umu-run has already ended.
@@ -51,26 +61,40 @@ class AheadStart:
 
     def cancel(self) -> None:
         """End umu-run and its container before Wine starts in it."""
-        if self.over.is_set():
+        if self.handle.closed:
             return
-        for pid in process_tree(self.process.pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        self.process.wait()
-        self.go()
+        self.over.set()
+        self.holder.join()
+        try:
+            # The deepest first and umu-run last. Its children in sessions of their own would outlive it.
+            deadline = time.monotonic() + 5
+            while (below := process_tree(self.process.pid)[1:]) and time.monotonic() < deadline:
+                for pid in reversed(below):
+                    end(pid)
+                time.sleep(0.02)
+            end(self.process.pid)
+            self.process.wait()
+        finally:
+            self.handle.close()
+
+
+def end(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def process_tree(root: int) -> list[int]:
-    """root and every process started below it."""
+    """root and every process still running below it, each after the one that started it."""
     children: dict[int, list[int]] = {}
     for entry in Path('/proc').glob('[0-9]*'):
         try:
-            parent = int((entry / 'stat').read_text().rsplit(')', 1)[1].split()[1])
+            state, parent = (entry / 'stat').read_text().rsplit(')', 1)[1].split()[:2]
         except (OSError, ValueError, IndexError):
             continue
-        children.setdefault(parent, []).append(int(entry.name))
+        if state != 'Z':        # one that ended and waits for its parent to notice
+            children.setdefault(int(parent), []).append(int(entry.name))
     found = [root]
     for pid in found:
         found += children.get(pid, [])

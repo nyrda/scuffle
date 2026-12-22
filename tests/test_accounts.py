@@ -260,7 +260,11 @@ def test_a_launch_waits_until_the_game_before_it_has_logged_on(tmp_path, monkeyp
     # Every game reads its ticket and WoW account from one registry key as it logs on, seconds after
     # it starts. A launch that wrote the key sooner made the first game log on as the second account.
     save_login(Vault(tmp_path / 'session', bridge=None), OWNER)
-    monkeypatch.setattr(launch, 'renew', lambda login, *_: login.save_accounts(OWNER, [MAIN, SECOND]))
+
+    def renew(login, *_):
+        login.vault.token.write_bytes(b'ticket')        # each renewal saves one for its game
+        login.save_accounts(OWNER, [MAIN, SECOND])
+    monkeypatch.setattr(launch, 'renew', renew)
     runtime = StartedGames(tmp_path, battlenet)
     phases = {MAIN['name']: [], SECOND['name']: []}
     returned = {}
