@@ -50,13 +50,13 @@ static int wayland_driver(void) {
     WCHAR guid[64], key[128], driver[64];
     DWORD size = sizeof(driver);
     ATOM name = (ATOM)(ULONG_PTR)GetPropW(GetDesktopWindow(), L"__wine_display_device_guid");
-    if (!name || !GlobalGetAtomNameW(name, guid, 64)) return 0;
+    if (!name || GlobalGetAtomNameW(name, guid, 64) != 36) return 0;
     if (swprintf(key, 128, L"System\\CurrentControlSet\\Control\\Video\\{%ls}\\0000", guid) < 0) return 0;
     if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"GraphicsDriver", RRF_RT_REG_SZ, NULL, driver, &size)) return 0;
-    return wcsstr(driver, L"winewayland") != NULL;
+    return _wcsicmp(driver, L"winewayland.drv") == 0;
 }
 
-typedef struct { DWORD pid; HWND game; LONG area; int others; } window_search;
+typedef struct { DWORD pid; HWND game; long long area; int others; } window_search;
 
 /* The largest window of the game, and how many windows other programs show.
  * Small ones are helpers, not something a user plays in. */
@@ -66,8 +66,8 @@ static BOOL CALLBACK look_at_window(HWND window, LPARAM data) {
     RECT rect;
     if (!IsWindowVisible(window) || IsIconic(window) || !IsWindowEnabled(window)) return TRUE;
     if (!GetWindowRect(window, &rect) || rect.right - rect.left < 200 || rect.bottom - rect.top < 200) return TRUE;
-    GetWindowThreadProcessId(window, &owner);
-    LONG area = (rect.right - rect.left) * (rect.bottom - rect.top);
+    if (!GetWindowThreadProcessId(window, &owner)) return TRUE;
+    long long area = (long long)(rect.right - rect.left) * (rect.bottom - rect.top);
     if (owner != search->pid) search->others++;
     else if (area > search->area) { search->game = window; search->area = area; }
     return TRUE;
@@ -79,18 +79,30 @@ static window_search look_for_game(DWORD pid) {
     return search;
 }
 
-static int nothing_active(void) {
+/* The active window, or NULL when none is, which Wine also calls the desktop. */
+static HWND active_window(void) {
     HWND active = GetForegroundWindow();
-    return !active || active == GetDesktopWindow();
+    return active == GetDesktopWindow() ? NULL : active;
 }
 
-/* A window of this thread that never shows. Wine gives a new window the
- * foreground when asked, and lets only the program that has it pass it on. So
- * this takes it without touching the game's input. */
-static HWND take_foreground(void) {
+/* A window of this thread that never shows and is active now, if from still was
+ * just before. Wine gives a new window the foreground when asked, and lets only
+ * the program that has it pass it on. So this takes it without touching the
+ * game's input. */
+static HWND take_foreground(HWND from) {
     HWND window = CreateWindowExW(0, L"Static", L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
-    if (window && !SetForegroundWindow(window)) { DestroyWindow(window); return NULL; }
-    return window;
+    if (!window) return NULL;
+    if (active_window() == from && SetForegroundWindow(window) && active_window() == window) return window;
+    DestroyWindow(window);
+    return NULL;
+}
+
+/* End such a window, with target active after it if nothing else is by now. This
+ * thread reads no messages, so the window must not outlive the change. */
+static BOOL pass_foreground(HWND window, HWND target) {
+    BOOL passed = active_window() == window && SetForegroundWindow(target);
+    DestroyWindow(window);
+    return passed;
 }
 
 /* The game logs on only once its window has been the active one. A window that
@@ -111,23 +123,18 @@ static DWORD WINAPI wake_window(void *data) {
     if (!before.game || !wayland_driver()) return 0;
     /* Every new window is active for an instant. One that opened in front of
      * the user is so again once the game has taken in that it has the focus. */
-    if (!SendMessageTimeoutW(before.game, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 30000, &answer)) return 0;
+    if (!SendMessageTimeoutW(before.game, WM_NULL, 0, 0, SMTO_NORMAL, 60000, &answer)) return 0;
     Sleep(1000);
     now = look_for_game(pid);
     /* Another game's window may be the one the user is in, whatever Wine says. */
-    if (now.game != before.game || now.others || !nothing_active()) return 0;
-    HWND first = take_foreground(), second = NULL;
-    if (!first) return 0;
-    if (SetForegroundWindow(now.game)) {
-        /* The game takes it when it next reads its messages. Then back to none,
-         * as for any window the user is not in. */
-        for (int i = 0; i < 6000 && nothing_active(); i++) Sleep(5);
-        if (GetForegroundWindow() == now.game) second = take_foreground();
-    }
-    if (GetForegroundWindow() == first || (second && GetForegroundWindow() == second))
-        SetForegroundWindow(GetDesktopWindow());
-    if (second) DestroyWindow(second);
-    DestroyWindow(first);
+    if (now.game != before.game || now.others) return 0;
+    HWND own = take_foreground(NULL);
+    if (!own || !pass_foreground(own, now.game)) return 0;
+    /* The game takes it when it next reads its messages. Then back to none, as
+     * for any window the user is not in. */
+    for (int i = 0; i < 6000 && !active_window(); i++) Sleep(5);
+    own = take_foreground(now.game);
+    if (own) pass_foreground(own, GetDesktopWindow());
     return 0;
 }
 

@@ -945,8 +945,8 @@ logs on by itself, as it does in front of the user.
 
 - **Only when the user is in no game.** The bridge waits until the game answers
   messages and one second more. A window in front of the user has become active
-  by then and is left alone. When another program of the prefix shows a window,
-  such as a second game, nothing happens either, whatever Wine calls active.
+  by then and is left alone. When another program of the prefix shows a window
+  of a game's size, nothing happens either, whatever Wine calls active.
 - **Only with the Wayland driver.** There the foreground is Wine's own matter,
   and the compositor keeps the user's focus where it is. The X11 driver passes
   the change on to the window manager, which could pull the user out of what
@@ -959,7 +959,9 @@ logs on by itself, as it does in front of the user.
   taken it, and takes it back with a second such window. It never joins the
   game's input and sends the game no key or click.
 - **What is left.** A user who comes to the window within those milliseconds
-  has to leave and enter it once more, or click it. A window that Wine takes for
+  has to leave and enter it once more, or click it. A game that is busy at that
+  moment takes the foreground when it is done, so the time is longer then. One
+  busy for more than 30 seconds keeps it. A window that Wine takes for
   active although nobody sees it is not helped. Sway did that in tests, and
   Hyprland did not.
 - **What was tried first.** Vulkan's mailbox mode without `present_wait` let a
