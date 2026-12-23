@@ -935,6 +935,40 @@ is not lost to it.
 `scuffle.log` says for each launch how long the sign-in, the start of the
 game's process and its logon took. `tools/measure_launch.py` shows every step.
 
+### A game window nobody sees
+
+WoW starts its logon only once its window has been the active one. Under
+Wine's Wayland driver a window that opens on another workspace never is, so the
+game sat at the login screen until the user went there. The bridge therefore
+gives such a window Wine's foreground for a few milliseconds. The game then
+logs on by itself, as it does in front of the user.
+
+- **Only when the user is in no game.** The bridge waits until the game answers
+  messages and one second more. A window in front of the user has become active
+  by then and is left alone. When another program of the prefix shows a window
+  of a game's size, nothing happens either, whatever Wine calls active.
+- **Only with the Wayland driver.** There the foreground is Wine's own matter,
+  and the compositor keeps the user's focus where it is. The X11 driver passes
+  the change on to the window manager, which could pull the user out of what
+  they are doing. The bridge reads the driver Wine runs with from its registry.
+  The variables Scuffle sets do not tell, since a game can join a container that
+  started with others, and Proton can lack the driver or not use it.
+- **How.** Wine gives a new window the foreground when its program asks, and
+  lets the program that has it pass it on. The bridge takes it with a window of
+  its own that never shows, passes it to the game, waits until the game has
+  taken it, and takes it back with a second such window. It never joins the
+  game's input and sends the game no key or click.
+- **What is left.** A user who comes to the window within those milliseconds
+  has to leave and enter it once more, or click it. A game that is busy at that
+  moment takes the foreground when it is done, so the time is longer then. One
+  busy for more than 30 seconds keeps it. A window that Wine takes for
+  active although nobody sees it is not helped. Sway did that in tests, and
+  Hyprland did not.
+- **What was tried first.** Vulkan's mailbox mode without `present_wait` let a
+  hidden game draw, but on Hyprland it still did not log on. Joining the input
+  queues with `AttachThreadInput` worked, but it clears the game's key state
+  and waits for the game while joined.
+
 Smart App Control and other Windows code integrity policies block unsigned
 programs, and the bridge is one. On Windows Scuffle therefore does the same
 work itself through `ctypes` and `winreg`, following `bridge/*.c` field for

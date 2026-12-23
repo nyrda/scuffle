@@ -44,6 +44,100 @@ static int region_code(const char *value) {
     return strlen(value) == 2 && value[0] >= 'A' && value[0] <= 'Z' && value[1] >= 'A' && value[1] <= 'Z';
 }
 
+/* Whether this Wine session draws through its Wayland driver, by the name Wine
+ * keeps for the desktop. Anything unknown counts as no. */
+static int wayland_driver(void) {
+    WCHAR guid[64], key[128], driver[64];
+    DWORD size = sizeof(driver);
+    ATOM name = (ATOM)(ULONG_PTR)GetPropW(GetDesktopWindow(), L"__wine_display_device_guid");
+    if (!name || GlobalGetAtomNameW(name, guid, 64) != 36) return 0;
+    if (swprintf(key, 128, L"System\\CurrentControlSet\\Control\\Video\\{%ls}\\0000", guid) < 0) return 0;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"GraphicsDriver", RRF_RT_REG_SZ, NULL, driver, &size)) return 0;
+    return _wcsicmp(driver, L"winewayland.drv") == 0;
+}
+
+typedef struct { DWORD pid; HWND game; long long area; int others; } window_search;
+
+/* The largest window of the game, and how many windows other programs show.
+ * Small ones are helpers, not something a user plays in. */
+static BOOL CALLBACK look_at_window(HWND window, LPARAM data) {
+    window_search *search = (window_search *)data;
+    DWORD owner = 0;
+    RECT rect;
+    if (!IsWindowVisible(window) || IsIconic(window) || !IsWindowEnabled(window)) return TRUE;
+    if (!GetWindowRect(window, &rect) || rect.right - rect.left < 200 || rect.bottom - rect.top < 200) return TRUE;
+    if (!GetWindowThreadProcessId(window, &owner)) return TRUE;
+    long long area = (long long)(rect.right - rect.left) * (rect.bottom - rect.top);
+    if (owner != search->pid) search->others++;
+    else if (area > search->area) { search->game = window; search->area = area; }
+    return TRUE;
+}
+
+static window_search look_for_game(DWORD pid) {
+    window_search search = {pid, NULL, 0, 0};
+    EnumWindows(look_at_window, (LPARAM)&search);
+    return search;
+}
+
+/* The active window, or NULL when none is, which Wine also calls the desktop. */
+static HWND active_window(void) {
+    HWND active = GetForegroundWindow();
+    return active == GetDesktopWindow() ? NULL : active;
+}
+
+/* A window of this thread that never shows and is active now, if from still was
+ * just before. Wine gives a new window the foreground when asked, and lets only
+ * the program that has it pass it on. So this takes it without touching the
+ * game's input. */
+static HWND take_foreground(HWND from) {
+    HWND window = CreateWindowExW(0, L"Static", L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    if (!window) return NULL;
+    if (active_window() == from && SetForegroundWindow(window) && active_window() == window) return window;
+    DestroyWindow(window);
+    return NULL;
+}
+
+/* End such a window, with target active after it if nothing else is by now. This
+ * thread reads no messages, so the window must not outlive the change. */
+static BOOL pass_foreground(HWND window, HWND target) {
+    BOOL passed = active_window() == window && SetForegroundWindow(target);
+    DestroyWindow(window);
+    return passed;
+}
+
+/* The game logs on only once its window has been the active one. A window that
+ * opens where nobody sees it, such as on another workspace, never is under
+ * Wine's Wayland driver, and the game waits until the user comes. So it gets
+ * Wine's foreground for a moment. The compositor's focus stays where it is.
+ * The X11 driver would pass the change on to the window manager.
+ *
+ * Runs in a thread of its own, which the launch never waits for. */
+static DWORD WINAPI wake_window(void *data) {
+    DWORD pid = (DWORD)(DWORD_PTR)data;
+    window_search before = {0}, now = {0};
+    DWORD_PTR answer;
+    for (int i = 0; i < 600 && !before.game; i++) {
+        Sleep(100);
+        before = look_for_game(pid);
+    }
+    if (!before.game || !wayland_driver()) return 0;
+    /* Every new window is active for an instant. One that opened in front of
+     * the user is so again once the game has taken in that it has the focus. */
+    if (!SendMessageTimeoutW(before.game, WM_NULL, 0, 0, SMTO_NORMAL, 60000, &answer)) return 0;
+    Sleep(1000);
+    now = look_for_game(pid);
+    /* Another game's window may be the one the user is in, whatever Wine says. */
+    if (now.game != before.game || now.others) return 0;
+    HWND own = take_foreground(NULL);
+    if (!own || !pass_foreground(own, now.game)) return 0;
+    /* The game takes it when it next reads its messages. Then back to none, as
+     * for any window the user is not in. */
+    for (int i = 0; i < 6000 && !active_window(); i++) Sleep(5);
+    own = take_foreground(now.game);
+    if (own) pass_foreground(own, GetDesktopWindow());
+    return 0;
+}
+
 /* Commit the protected game credential from token_file to the launch
  * registry key, start the game, acknowledge it in ack_file, and wait for it so
  * that UMU keeps tracking the game's runtime. game_account and region name the
@@ -126,6 +220,8 @@ static int launch_protected(const WCHAR *token_file, const WCHAR *ack_file, cons
     SecureZeroMemory(plain.pbData, plain.cbData); LocalFree(plain.pbData);
     plain.pbData = NULL;
     SecureZeroMemory(buffer, sizeof(buffer));
+    HANDLE waker = CreateThread(NULL, 0, wake_window, (void *)(DWORD_PTR)child.dwProcessId, 0, NULL);
+    if (waker) CloseHandle(waker);
     WaitForSingleObject(child.hProcess, INFINITE);
     /* What the game ended with, for Scuffle's log. Its launcher's own code says nothing about the game. */
     /* A windowed program's output reaches no log under Wine, so the code goes to a file beside the ack. */
