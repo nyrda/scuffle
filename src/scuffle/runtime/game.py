@@ -56,11 +56,10 @@ class GameRuntime:
 
 
 def _launch_arguments(bridge: Path, executable: Path, arguments: list[str], token: Path, ack: Path,
-                      account: tuple[str, str] | None = None, wake: bool = False) -> list[str]:
-    """wake has the bridge see to it that the game logs on even if its window opens where nobody sees it."""
-    options = [*(['--wake-window'] if wake else []), *(['--game-account', *account] if account else [])]
+                      account: tuple[str, str] | None = None) -> list[str]:
+    chosen = ['--game-account', *account] if account else []
     return [str(bridge), '--launch-protected-file', windows_path(token), windows_path(ack),
-            *options, windows_path(executable), *arguments]
+            *chosen, windows_path(executable), *arguments]
 
 
 class LinuxRuntime(GameRuntime):
@@ -129,10 +128,8 @@ class LinuxRuntime(GameRuntime):
         # Wrappers such as gamemoderun or gamescope go around umu-run, and so around the game.
         # Prefix creation and bridge calls never run through them.
         env = self.game_environment(environment)
-        # Only Wine's Wayland driver keeps this inside Wine. The X11 one could take the user's focus.
-        wake = env.get('PROTON_ENABLE_WAYLAND', '0') not in ('', '0')
         command = [*wrapper, str(self.umu),
-                   *_launch_arguments(self.bridge_executable, executable, arguments, token, ack, account, wake)]
+                   *_launch_arguments(self.bridge_executable, executable, arguments, token, ack, account)]
         # The run's output goes to a file of its own, which outlives Scuffle if it quits first.
         output = open(log, 'ab') if log else subprocess.DEVNULL      # noqa: SIM115, the child keeps it
         try:

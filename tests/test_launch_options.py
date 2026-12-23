@@ -424,24 +424,3 @@ def test_only_the_newest_runs_of_a_client_keep_their_logs(tmp_path, monkeypatch)
     kept = sorted(p.name for p in games.glob('wowf-*.log'))
     assert len(kept) == events.KEEP_GAME_LOGS and new.name in kept and 'wowf-20261101-120000.log' not in kept
     assert (games / 'wow-20261101-120000.log').exists()
-
-
-@pytest.mark.skipif(sys.platform == 'win32', reason='Linux launch through umu-run')
-@pytest.mark.parametrize('value, woken', [('1', True), ('0', False), (None, False)])
-def test_only_wines_wayland_driver_wakes_a_game_whose_window_opens_unseen(tmp_path, monkeypatch, value, woken):
-    # The X11 driver would hand the change of the foreground on to the window manager.
-    from types import SimpleNamespace
-    from scuffle.runtime import game
-    monkeypatch.setattr(game, 'wine_wrapper', lambda: [])
-    monkeypatch.delenv('PROTON_ENABLE_WAYLAND', raising=False)
-    umu = executable(tmp_path / 'umu-run', '#!/bin/sh\nprintf "%s\\n" "$@"\n')
-    runtime = game.LinuxRuntime(tmp_path / 'bridge.exe', tmp_path / 'prefix',
-                                SimpleNamespace(wine=tmp_path / 'wine', path=tmp_path / 'proton'), umu)
-    (tmp_path / '_retail_').mkdir()
-    log = tmp_path / 'run.log'
-    runtime.start(tmp_path / '_retail_/Wow.exe', ['-launcherlogin'], tmp_path / 'token', tmp_path / 'ack', log=log,
-                  account=('WANDERER', 'EU'), environment={'PROTON_ENABLE_WAYLAND': value} if value else {}).wait()
-    # The bridge reads its options in this order, before the game and the game's own arguments.
-    options = log.read_text().splitlines()[4:]
-    assert options[:-2] == [*(['--wake-window'] if woken else []), '--game-account', 'WANDERER', 'EU']
-    assert options[-2].endswith('Wow.exe') and options[-1] == '-launcherlogin'
