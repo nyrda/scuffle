@@ -1155,6 +1155,10 @@ yet gets 30 seconds. So the library, the download queue and the session are
 only ever used by one process, and a shortcut never fights a running window
 for the library lock. The other commands, such as `update` or a plain `play`,
 hold the same lock while they run and refuse to start while a window holds it.
+A `play` lets go of it when it no longer waits for its game's logon, and
+`play --wait` waits for the game's exit without it. Otherwise a game that hangs
+after the user quit it would keep the window, the one place to close it, from
+opening.
 `clients` only reads and needs no lock.
 
 ### What a shortcut runs

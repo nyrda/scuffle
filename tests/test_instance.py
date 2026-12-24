@@ -4,10 +4,11 @@ import shutil
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
-from scuffle import cli, instance
+from scuffle import cli, instance, launch
 from scuffle.library import LibraryError
 
 
@@ -99,6 +100,42 @@ def test_a_command_never_runs_beside_the_window(tmp_path):
     # Without a window the command runs, and fails only because nothing is installed.
     with pytest.raises(LibraryError, match='not installed'):
         cli.main(['--root', str(tmp_path / 'games'), 'verify', 'wow'])
+
+
+def test_a_window_opens_while_play_in_a_terminal_waits_for_its_game(tmp_path, monkeypatch):
+    # WoW can keep running for hours after the user quit it, and its command waits just as long.
+    game = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+    started, refused = threading.Event(), []
+
+    def play(self, code, sign_in, *, mode=None, status=None):
+        # The start itself renews the session, which no window may do beside it.
+        try:
+            with instance.exclusive():
+                pass
+        except instance.InstanceError:
+            refused.append(code)
+        started.set()
+        return game
+
+    monkeypatch.setattr(launch, 'make_runtime', lambda settings: SimpleNamespace(bridge=None))
+    monkeypatch.setattr(launch.Launcher, 'play', play)
+    monkeypatch.setattr(instance, 'CLAIM_TIMEOUT', 5)
+    command = threading.Thread(target=cli.main, args=(['--root', str(tmp_path / 'games'), 'play', '--wait', 'wow'],),
+                               daemon=True)
+    command.start()
+    try:
+        assert started.wait(10)
+        assert refused == ['wow']
+        window = instance.claim({'show': True})
+        assert window is not None
+        window.close()
+        command.join(0.3)
+        assert command.is_alive()       # still waiting, as --wait promises
+    finally:
+        game.kill()
+        command.join(10)
+        game.wait()
+    assert not command.is_alive()
 
 
 def test_a_start_at_sign_in_hands_over_to_a_running_window_and_asks_only_for_the_tray():
