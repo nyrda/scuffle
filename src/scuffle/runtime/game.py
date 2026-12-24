@@ -22,6 +22,10 @@ class RuntimeFailure(RuntimeError):
 ASKED, NO_WINDOW, NOT_RUNNING = 'asked', 'no window', 'not running'
 CLOSE_RESULTS = {0: ASKED, 3: NO_WINDOW, 4: NOT_RUNNING}
 
+# Proton draws through Wine's Wayland driver when one of these is on. Some builds read only the first,
+# so either one counts, even when the other is off.
+WAYLAND_SWITCHES = ('PROTON_ENABLE_WAYLAND', 'PROTON_USE_WAYLAND')
+
 
 class GameRuntime:
     bridge: Bridge
@@ -114,6 +118,13 @@ class LinuxRuntime(GameRuntime):
         # The start ahead of the sign-in follows umu's progress in the run's log.
         env['UMU_LOG'] = 'info'
         env.update(extra)
+        if any(env.get(name, '0') not in ('', '0') for name in WAYLAND_SWITCHES):
+            # A quitting DirectX 12 game waits for its last frame to be shown. Mesa never ends that wait
+            # on Wayland once the window is gone, so WoW hangs. Without this extension vkd3d-proton uses
+            # the older wait, which Mesa does end. Remove it once Mesa's vkWaitForPresent2KHR ends too:
+            # https://gitlab.freedesktop.org/mesa/mesa/-/issues/14674
+            disabled = env.get('VKD3D_DISABLE_EXTENSIONS')
+            env['VKD3D_DISABLE_EXTENSIONS'] = ','.join(filter(None, [disabled, 'VK_KHR_present_wait2']))
         # Every game runs in one container, with one wineserver for the prefix. A game that starts
         # while another runs joins its container through umu's launcher service. Each container's
         # wineserver would otherwise write its own copy of the registry over the other's.

@@ -278,6 +278,28 @@ def test_a_proton_log_without_a_chosen_wine_debug_leaves_the_channels_to_proton(
     assert 'WINEDEBUG' not in env and env['WINEPREFIX'] == str(tmp_path / 'prefix')
 
 
+@pytest.mark.parametrize('inherited, chosen, disabled', [
+    ({}, {'PROTON_ENABLE_WAYLAND': '1'}, 'VK_KHR_present_wait2'),
+    ({'PROTON_USE_WAYLAND': '1'}, {}, 'VK_KHR_present_wait2'),
+    # The user's own list stays, wherever it comes from.
+    ({}, {'PROTON_ENABLE_WAYLAND': '1', 'VKD3D_DISABLE_EXTENSIONS': 'VK_EXT_present_timing'},
+     'VK_EXT_present_timing,VK_KHR_present_wait2'),
+    ({'VKD3D_DISABLE_EXTENSIONS': 'VK_EXT_present_timing'}, {'PROTON_ENABLE_WAYLAND': '1'},
+     'VK_EXT_present_timing,VK_KHR_present_wait2'),
+    ({}, {'VKD3D_DISABLE_EXTENSIONS': 'VK_EXT_present_timing'}, 'VK_EXT_present_timing'),
+    ({'PROTON_ENABLE_WAYLAND': '1'}, {'PROTON_ENABLE_WAYLAND': '0'}, None),
+])
+def test_a_game_on_wayland_does_without_the_wait_that_hangs_it_on_exit(tmp_path, monkeypatch, inherited, chosen,
+                                                                       disabled):
+    for name in ['PROTON_ENABLE_WAYLAND', 'PROTON_USE_WAYLAND', 'VKD3D_DISABLE_EXTENSIONS']:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in inherited.items():
+        monkeypatch.setenv(name, value)
+    runtime = LinuxRuntime.__new__(LinuxRuntime)
+    runtime.prefix, runtime.proton = tmp_path / 'prefix', Proton('GE', tmp_path)
+    assert runtime.game_environment(chosen).get('VKD3D_DISABLE_EXTENSIONS') == disabled
+
+
 @pytest.mark.skipif(sys.platform == 'win32', reason='Linux wrappers')
 def test_a_missing_wrapper_stops_the_launch_before_the_sign_in_is_used(tmp_path, programs, monkeypatch):
     renewed = []

@@ -103,7 +103,11 @@ def main(argv=None):
         return run(args)        # reads only
     # The window's queue, launches and session must not run beside a command's.
     with exclusive():
-        return run(args)
+        game = run(args)
+    if game and args.wait:
+        # Without the lock, so the window opens while the game runs. WoW can also hang for hours
+        # after the user quit it, and only the window can close it then.
+        game.wait()
 
 
 def self_update(args):
@@ -125,6 +129,7 @@ def self_update(args):
 
 
 def run(args):
+    """Run a command. play returns the game's launcher process once it no longer waits for the logon."""
     settings = Settings.load()
     if args.root is None:
         try:
@@ -148,8 +153,7 @@ def run(args):
         else:
             process = launcher.play(args.client, terminal_sign_in, mode=args.mode)
             print(json.dumps({'started': args.client, 'pid': process.pid}), flush=True)
-            if args.wait:
-                process.wait()
+            return process
         return
 
     if args.command == 'adopt-wowupdater':

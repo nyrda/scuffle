@@ -1007,7 +1007,8 @@ from an earlier window, counts too. A worker lists the processes at most every
 - A game without a window cannot be asked, so Close ends it as Force quit
   does. WoW hangs like this after the user quit it: it writes its settings and
   saved variables, destroys its window and device, and then can run for hours
-  without exiting. Such a game also counts as running and holds back updates.
+  without exiting. The one cause found so far is described under "Launch
+  options". Such a game also counts as running and holds back updates.
   Close of a game that is still starting ends it the same way, which is what
   the user asked for.
 - A game that has not quit 20 seconds after Close asked its window gets a
@@ -1126,6 +1127,18 @@ wrappers nor the user's variables. The options are checked before the session
 is renewed, so a missing wrapper never spends a sign-in. On Windows only the
 arguments apply.
 
+With Wayland on, by the toggle, `PROTON_ENABLE_WAYLAND` or `PROTON_USE_WAYLAND`,
+Scuffle adds `VK_KHR_present_wait2` to `VKD3D_DISABLE_EXTENSIONS` and keeps what
+the user has there. As a DirectX 12 game quits, vkd3d-proton waits without a time limit until
+the last frame was shown. Mesa's `vkWaitForPresent2KHR` never returns on Wayland
+when the window is gone by then, so WoW stayed behind without a window. Without
+the extension vkd3d-proton uses `vkWaitForPresentKHR`, which Mesa ends after a
+moment. The price is that vkd3d-proton also does without
+`VK_EXT_present_timing`, which it uses only together with the newer wait. DXVK
+does not read the variable, so DirectX 11 is not covered. The addition can go once
+[Mesa's wait](https://gitlab.freedesktop.org/mesa/mesa/-/issues/14674) is fixed
+in the versions people use.
+
 An option that cannot work with the chosen build or on this machine is greyed
 out and shown off in the settings, while its saved choice is kept. Wayland and
 HDR variables are harmless to a build that does not read them, and the
@@ -1155,6 +1168,10 @@ yet gets 30 seconds. So the library, the download queue and the session are
 only ever used by one process, and a shortcut never fights a running window
 for the library lock. The other commands, such as `update` or a plain `play`,
 hold the same lock while they run and refuse to start while a window holds it.
+A `play` lets go of it when it no longer waits for its game's logon, and
+`play --wait` waits for the game's exit without it. Otherwise a game that hangs
+after the user quit it would keep the window, the one place to close it, from
+opening.
 `clients` only reads and needs no lock.
 
 ### What a shortcut runs
