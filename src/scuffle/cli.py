@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import http.client
 import json
 import os
 from pathlib import Path
@@ -210,7 +211,7 @@ def entrypoint():
     system.attach_console()
     try:
         main()
-    except (LibraryError, OSError, ValueError, InstanceError) as error:
+    except (LibraryError, OSError, ValueError, InstanceError, http.client.HTTPException) as error:
         raise SystemExit(str(error))
     except RuntimeError as error:
         from .auth.bgs import BuildRefused, CredentialRejected, TicketRejected

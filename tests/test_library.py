@@ -259,8 +259,11 @@ def damage_activation_artifact(root, build, artifact, damage):
 
 
 @contextmanager
-def public_fixture_server(build):
-    """Serve public NGDP routes locally and retain request headers for review."""
+def public_fixture_server(build, *, outage=lambda path: None):
+    """Serve public NGDP routes locally and retain request headers for review.
+
+    outage says for a path how its connection breaks now: "refused" before an answer, or "cut" midway.
+    """
     requests = []
     routes = {}
 
@@ -273,11 +276,16 @@ def public_fixture_server(build):
         def do_GET(self):
             requests.append((self.path, dict(self.headers)))
             payload = routes.get(self.path)
+            broken = outage(self.path)
+            if broken:
+                self.close_connection = True
+            if broken == "refused":
+                return
             self.send_response(200 if payload is not None else 404)
             self.send_header("Content-Length", str(len(payload) if payload is not None else 0))
             self.end_headers()
             if payload is not None:
-                self.wfile.write(payload)
+                self.wfile.write(payload[:len(payload) // 2] if broken == "cut" else payload)
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     origin = f"http://127.0.0.1:{httpd.server_port}"
@@ -1357,6 +1365,56 @@ def test_an_automatic_update_keeps_off_the_store_while_any_game_of_the_folder_ru
         assert len(cdn.fetched_keys) == len(set(cdn.fetched_keys)) == 2
     finally:
         manager.shutdown()
+
+
+@pytest.mark.parametrize("breaks", ["refused", "cut"])
+def test_an_automatic_update_that_loses_its_connection_carries_on_by_itself(tmp_path, monkeypatch, breaks):
+    from scuffle import downloads
+    from scuffle.downloads import DONE, FAILED, QUEUED, DownloadManager
+    from scuffle.settings import Settings
+
+    monkeypatch.setattr(downloads, "RECONNECT", (0.1, 0.2), raising=False)
+    root, update = tmp_path / "install", SyntheticBuild("0.0.1.2", changed=b"version two")
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
+    offline = threading.Event()
+    offline.set()
+    settings = Settings(root=str(root), auto_update=True)
+    with public_fixture_server(update, outage=lambda path: breaks if offline.is_set() else None) as (origin, _):
+        manager = DownloadManager(settings, Library(root), client_factory=lambda code, region: CDNClient(
+            tmp_path / "cache", region, code, metadata_base=origin, allow_http=True, workers=2, retries=1, timeout=2))
+        seen = []
+        manager.listeners.append(lambda job: seen.append(job.status))
+        try:
+            job = manager.enqueue_automatic("wowf", "0.0.1.2")
+            wait_until(lambda: seen.count(QUEUED) >= 3 or job.status == FAILED)
+            assert job.automatic and installed_state(root)["version"] == "0.0.1.1"
+            offline.clear()
+            wait_until(lambda: job.status == DONE)
+        finally:
+            manager.shutdown()
+    # Never a failure, which would tell the user and hold the same version back for hours.
+    assert FAILED not in seen and QUEUED in seen and not settings.auto_update_failures
+    assert installed_state(root)["version"] == "0.0.1.2"
+
+
+def test_a_download_the_user_started_fails_when_its_connection_is_cut_and_the_queue_carries_on(tmp_path):
+    from scuffle.downloads import DONE, FAILED, DownloadManager
+    from scuffle.settings import Settings
+
+    root, offline = tmp_path / "install", threading.Event()
+    offline.set()
+    with public_fixture_server(SyntheticBuild(), outage=lambda path: "cut" if offline.is_set() else None) as (origin, _):
+        manager = DownloadManager(Settings(root=str(root)), Library(root), client_factory=lambda code, region: CDNClient(
+            tmp_path / "cache", region, code, metadata_base=origin, allow_http=True, workers=2, retries=1, timeout=2))
+        try:
+            manager.enqueue("wowf", "install")
+            wait_until(lambda: manager.job("wowf").status == FAILED)
+            assert manager.job("wowf").error and not manager.busy()
+            offline.clear()
+            manager.enqueue("wowf", "install")          # Try again
+            wait_until(lambda: manager.job("wowf").status == DONE)
+        finally:
+            manager.shutdown()
 
 
 def test_a_failed_automatic_update_is_told_once_and_waits_while_trying_again_by_hand_works(tmp_path, monkeypatch):

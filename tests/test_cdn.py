@@ -1,11 +1,13 @@
 """Transport checks use a local HTTP server with explicit HTTP test opt-in."""
 from contextlib import contextmanager
+import errno
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import socket
+import ssl
 import struct
 import tempfile
 import threading
@@ -14,7 +16,9 @@ import os
 import unittest
 from unittest import mock
 
-from scuffle.ngdp.cdn import (CDNClient, CDNError, HTTPStatusError, IntegrityError,
+import pytest
+
+from scuffle.ngdp.cdn import (CDNClient, CDNError, HTTPStatusError, IntegrityError, connection_failed,
                             parse_config, parse_index, parse_psv)
 from scuffle.ngdp.models import DownloadEntry, Location
 
@@ -606,3 +610,21 @@ class PathBasedSeedTests(CDNTests):
 
 for _name in [n for n in dir(CDNTests) if n.startswith("test_") and "seed" not in n]:
     setattr(PathBasedSeedTests, _name, None)
+
+
+@pytest.mark.parametrize("error,lost", [
+    (ConnectionResetError(errno.ECONNRESET, "reset"), True),
+    (TimeoutError("timed out"), True),
+    (socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"), True),
+    (OSError(errno.ENETUNREACH, "Network is unreachable"), True),
+    (OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address"), True),
+    (http.client.IncompleteRead(b"", 5), True),
+    (ssl.SSLEOFError("EOF occurred"), True),
+    (ssl.SSLCertVerificationError("certificate has expired"), False),
+    (OSError(errno.ENOSPC, "No space left on device"), False),
+    (TimeoutError(errno.ETIMEDOUT, "Connection timed out", "/mnt/nas/Data/data/data.000"), False),
+    (HTTPStatusError(503, "https://cdn.invalid"), False),
+    (IntegrityError("damaged"), False),
+], ids=lambda value: type(value).__name__ if isinstance(value, Exception) else str(value))
+def test_only_a_missing_connection_counts_as_one(error, lost):
+    assert connection_failed(error) is lost

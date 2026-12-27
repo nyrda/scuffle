@@ -2626,6 +2626,29 @@ def test_an_automatic_update_says_its_version_when_done_and_its_failure_once(qt,
     assert window.downloads.job('wowf').status == FAILED
 
 
+def test_an_automatic_update_without_a_connection_says_so_and_shows_no_failure(qt, window, tmp_path, monkeypatch):
+    from scuffle.downloads import DownloadManager
+
+    def execute(self, job):
+        raise ConnectionResetError('Connection reset by peer')
+    monkeypatch.setattr(DownloadManager, '_execute', execute)
+    window.settings.root = str(tmp_path / 'games')
+    window.settings.auto_update = True
+    window.open_library()
+    installed(window, monkeypatch, ['wow'])
+    shown = notifications(window, monkeypatch)
+    window.populate()
+    window.client_list.select('wow')
+    window.updates.on_checked({'wow': '12.1.5.70575'})
+    wait_until(qt, lambda: window.status('wow') == ('No connection', 'attention'))
+    window.open_queue()
+    assert window.queue_page.cards['wow']['detail'].text().startswith('Waiting for the connection')
+    assert not shown and 'wow' not in window.messages
+    window.background.in_tray = True
+    assert window._is_idle()            # nothing to redraw every second until it tries again
+    window.background.in_tray = False
+
+
 def test_the_tray_says_when_the_next_check_runs_and_checks_now(qt, window, tmp_path, monkeypatch):
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
