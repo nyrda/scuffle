@@ -409,7 +409,7 @@ class CDNTests(unittest.TestCase):
             second.configure_archives({"archives": [archive], "archive-group": [group]})
             second.prepare_indexes()
             self.assertEqual(second.locate(objects[0][0]).archive, archive)
-            self.assertEqual(len(seen), count + 1)  # only missing remote group is retried
+            self.assertEqual(len(seen), count)      # nor is the missing group asked for again
 
     def test_optional_group_403_falls_back_but_required_index_403_fails(self):
         ekey, encoded = blte(b"only optional group failures may be skipped")
@@ -438,6 +438,34 @@ class CDNTests(unittest.TestCase):
             with self.assertRaises(HTTPStatusError) as caught:
                 failed.prepare_indexes()
             self.assertEqual(caught.exception.status, 403)
+
+    def test_a_refused_group_index_is_asked_for_once_per_host_and_not_on_the_next_start(self):
+        ekey, encoded = blte(b"found through its archive's own index")
+        archive, index = index_file([(ekey, len(encoded), 0)])
+        group = "33" * 16
+        group_path = f"/tpr/wow/data/33/33/{group}.index"
+        def forbidden(handler):
+            handler.send_response(403)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+        routes = {group_path: forbidden, f"/tpr/wow/data/{archive[:2]}/{archive[2:4]}/{archive}.index": index}
+        config = {"archives": [archive], "archive-group": [group]}
+        with server(routes) as (first, asked), server(routes) as (second, asked_too):
+            def prepared():
+                client = CDNClient(self.cache, "eu", "wowf", allow_http=True, backoff=0)
+                self.clients.append(client)
+                client.set_cdn({"Servers": f"{first} {second}", "Path": "tpr/wow"})
+                client.configure_archives(config)
+                client.prepare_indexes()
+                self.assertEqual(client.locate(ekey), Location(archive, 0, len(encoded)))
+                return client
+            client = prepared()
+            for seen in (asked, asked_too):
+                self.assertEqual([path for path, _ in seen].count(group_path), 1)
+            self.assertFalse(client._cooldown)      # both hosts still serve everything else
+            before = len(asked) + len(asked_too)
+            prepared()
+            self.assertEqual(len(asked) + len(asked_too), before)
 
     def test_archive_indexes_import_once_a_failed_one_answers_and_leave_no_staging(self):
         objects = [blte(f"object {n}".encode()) for n in range(3)]

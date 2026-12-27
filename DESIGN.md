@@ -378,6 +378,9 @@ not publish a build's archive-group index, and Forever's builds list about 1400
 archives. Scuffle then fetches every archive's own index, about 7 million
 locations in all.
 
+- Blizzard's hosts take seconds to refuse a missing group index, with 403 or
+  404. Each host is asked once, and none when every archive's own index is
+  already in the lookup table.
 - Indexes download in parallel and are verified before they are cached.
 - One thread appends each index's rows to a staging file, committed with its
   tag, so an interrupted import resumes.

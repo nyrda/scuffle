@@ -42,6 +42,11 @@ class HTTPStatusError(CDNError):
         super().__init__(f"CDN HTTP {status}: {url}")
 
 
+def unpublished(error: Exception) -> bool:
+    """Whether a CDN host answered that it does not have a file. Blizzard's hosts say so with 403 too."""
+    return isinstance(error, HTTPStatusError) and error.status in (403, 404)
+
+
 class IntegrityError(CDNError):
     """Content differs from its advertised size, key, or checksums."""
 
@@ -616,7 +621,13 @@ class CDNClient:
 
     def _download(self, urls: Iterable[str], path: Path, *, limit: int,
                   expected_size: int | None = None, validator: Callable[[Path], None],
-                  resume: bool = False, progress: Callable[[int], None] | None = None) -> Path:
+                  resume: bool = False, progress: Callable[[int], None] | None = None,
+                  optional: bool = False) -> Path:
+        """Fetch a file into the cache from the first host that has it.
+
+        A required file that a host refuses is tried again, since the refusal may pass. An optional
+        one is given up once every host has refused it.
+        """
         urls = tuple(urls)
         if not urls:
             raise CDNError("No CDN mirrors configured")
@@ -663,6 +674,8 @@ class CDNClient:
                         return path
                     except (OSError, http.client.HTTPException, ValueError, CDNError) as error:
                         last = error
+                        if optional and unpublished(error):
+                            continue            # which says nothing about the host
                         self._failed_mirror(url, error)
                         if not isinstance(error, HTTPStatusError) or error.status != 404:
                             missing = False
@@ -854,7 +867,7 @@ class CDNClient:
             for _ in self._index_rows(key, index, group=group, loose=loose):
                 pass
         return self._download(self._urls(key, suffix=".index"), path,
-                              limit=512 * 1024 * 1024, validator=verify, resume=False)
+                              limit=512 * 1024 * 1024, validator=verify, resume=False, optional=group)
 
     def _import_index(self, key: str, *, group: bool = False, loose: bool = False) -> int:
         key = _key(key)
@@ -915,6 +928,12 @@ class CDNClient:
         for suffix in ("", "-journal"):
             staging.with_name(staging.name + suffix).unlink(missing_ok=True)
 
+    def _archives_imported(self) -> bool:
+        """Whether the lookup already holds every archive's own index, from an earlier run."""
+        with self._database() as db:
+            done = {row[0] for row in db.execute("SELECT key FROM imported")}
+        return bool(self._archives) and all(self._index_tag(key) in done for key in self._archives)
+
     def prepare_indexes(self, progress: Callable[[int, int], None] | None = None) -> None:
         """Load loose and grouped/archive indexes, resuming validated imports."""
         with self._index_lock:
@@ -925,13 +944,14 @@ class CDNClient:
             for key in self._archive_config.get("file-index", []):
                 self._import_index(key, loose=True)
             groups = self._archive_config.get("archive-group", [])
-            imported = False
-            if groups:
+            # The archives' own indexes hold all the group index does, and a host takes seconds to refuse it.
+            imported = self._archives_imported()
+            if groups and not imported:
                 try:
                     self._import_index(groups[0], group=True)
                     imported = True
                 except HTTPStatusError as error:
-                    if error.status not in (403, 404):
+                    if not unpublished(error):
                         raise
             if not imported:
                 self._import_archive_indexes(progress)
@@ -984,7 +1004,7 @@ class CDNClient:
                 limit=encoded_size or 256 * 1024 * 1024, expected_size=encoded_size,
                 validator=lambda path: verify_blte(path, ekey), resume=True, progress=progress)
         except HTTPStatusError as error:
-            if error.status not in (403, 404) or self._db_path is None or self._prepared:
+            if not unpublished(error) or self._db_path is None or self._prepared:
                 raise
             location = self.locate(ekey)
             if location is None or not location.archive:
