@@ -550,6 +550,12 @@ def automatic_states(window, shot, output: Path, application) -> None:
                                         stage='downloading', total_bytes=2_400_000_000, done_bytes=900_000_000,
                                         speed=24_000_000)]
         shot('05e-automatic-update-with-play')
+        window.downloads.jobs[:] = [Job('wow', 'update', status=QUEUED, automatic=True, version='12.0.7.1',
+                                        total_bytes=2_400_000_000, done_bytes=900_000_000, retry_at=float('inf'), losses=1)]
+        shot('05f-waiting-for-the-connection')
+        window.open_queue()
+        shot('05g-waiting-for-the-connection-downloads')
+        window.show_client_page()
         window.downloads.jobs.clear()
     window.settings.auto_update = False
 

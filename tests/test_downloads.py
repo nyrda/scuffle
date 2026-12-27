@@ -299,6 +299,36 @@ def test_play_and_replacing_the_installed_build_exclude_each_other(managers, fir
         assert manager.activating('wow')
 
 
+def test_an_update_waiting_for_the_connection_lets_others_go_first_and_waits_longer_each_time(managers, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr('scuffle.downloads.time.monotonic', lambda: now[0])
+    manager = managers(auto_update=True)
+    job = manager.enqueue_automatic('wow', '12.0.7.1')
+
+    def lose(progressed=False):
+        assert manager._next() is job
+        with manager._lock:
+            job.status, manager._current = manager._wait_for_connection(job, progressed=progressed), None
+        return job.retry_at - now[0]
+    waits = []
+    for _ in range(6):
+        waits.append(lose())
+        now[0] = job.retry_at
+    assert waits == [10, 30, 60, 120, 300, 300]
+    assert lose(progressed=True) == 10              # it got further, so this is a new loss
+    # Another download does not wait behind it. Once the wait is over it is queued like any other.
+    other = manager.enqueue('wowf', 'update')
+    assert manager._next() is other
+    assert job.reconnecting
+    now[0] = job.retry_at
+    assert job.status == QUEUED and not job.reconnecting
+    # A game that starts meanwhile holds it as any automatic update, and it starts right after the game.
+    manager.set_playing(True)
+    assert job.status == PAUSED and job.held
+    manager.set_playing(False)
+    assert job.status == QUEUED and not job.retry_at
+
+
 def test_an_automatic_update_paused_or_resumed_by_hand_is_the_users_own(managers):
     manager = managers(auto_update=True)
     manager.enqueue_automatic('wow', '12.0.7.1')

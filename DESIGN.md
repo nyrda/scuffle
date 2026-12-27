@@ -1354,6 +1354,13 @@ can skip a rule:
   run that went from running to failed, so it is notified once by the existing
   failure notification, with the library's own message, such as the free space
   needed. **Try again** is an ordinary `enqueue` and is never held back.
+- **No connection.** A lost connection is no failure, since a computer that wakes
+  up often has none for a moment and nobody is there to press **Try again**.
+  `cdn.connection_failed` tells it from an answer by a server, a certificate
+  that does not verify, damaged content and a disk problem. The job goes back to the queue and starts again after 10
+  seconds, then 30, 60, 120 and 300, and every 300 from then on. Progress
+  between two losses starts the waits over. Other downloads go first meanwhile.
+  A download the user started still fails at once and offers **Try again**.
 
 An automatic job is an ordinary `update` job with `automatic` set and the version
 it was queued for, both kept in `downloads.json`. It shares the queue's order,

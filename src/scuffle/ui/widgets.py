@@ -68,6 +68,8 @@ def progress_variants(job) -> list[str]:
             done, total = job.step
             return [f'{text.removesuffix("…")} · {done:,} of {total:,}', text]
         return [text]
+    if job.reconnecting:
+        return ['Waiting for the connection. Tries again by itself', 'Waiting for the connection']
     if job.status == QUEUED:
         return ['Starts when the current download is done', 'Waiting']
     # An automatic update waits for every game of the folder, and starts by itself after the last.

@@ -6,6 +6,7 @@ A paused job keeps every object it stored and resumes from there.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import http.client
 import json
 import os
 from pathlib import Path
@@ -16,12 +17,14 @@ from typing import Callable
 
 from . import catalog, events, imports, memory, move
 from .library import Cancelled, Library, LibraryError, Updater, atomic_json, default_preferences, refresh_published
-from .ngdp.cdn import CDNClient, Throttle
+from .ngdp.cdn import CDNClient, Throttle, connection_failed
 from .settings import Settings, cache_dir, data_dir
 from .rates import RateSmoother
 
 QUEUED, RUNNING, PAUSED, FAILED, DONE = 'queued', 'running', 'paused', 'failed', 'done'
 GAME_CHECK = 1.0      # seconds between the process checks of a running automatic update
+# Seconds an automatic update waits after each lost connection in a row. The last one repeats.
+RECONNECT = (10, 30, 60, 120, 300)
 
 
 @dataclass
@@ -45,6 +48,14 @@ class Job:
     # runs. Pausing or resuming it by hand makes it an ordinary update.
     automatic: bool = False
     version: str = ''             # the version an automatic update was queued for
+    # An automatic update that lost its connection is queued again and starts at this monotonic time.
+    retry_at: float = 0.0
+    losses: int = 0               # connections lost in a row without any progress
+
+    @property
+    def reconnecting(self) -> bool:
+        """Whether it waits for the connection. Once that wait is over it is queued like any other job."""
+        return self.status == QUEUED and self.retry_at > time.monotonic()
 
     @property
     def fraction(self) -> float:
@@ -219,7 +230,7 @@ class DownloadManager:
         if job is self._current:
             self._resume_requested[job.client] = override
         else:
-            job.status, job.speed = QUEUED, 0.0
+            job.status, job.speed, job.retry_at = QUEUED, 0.0, 0.0
 
     def _has_download_job(self, code: str) -> bool:
         job = self.job(code)
@@ -528,14 +539,16 @@ class DownloadManager:
                 if self.moving and self.moving.status == QUEUED:
                     self.moving.status = RUNNING
                     return self.moving
-                job = next((j for j in self.jobs if j.status == QUEUED and not self._held(j)), None)
+                waiting = [j for j in self.jobs if j.status == QUEUED and not self._held(j)]
+                now = time.monotonic()
+                job = next((j for j in waiting if j.retry_at <= now), None)
                 if job:
-                    job.status, job.error = RUNNING, ''
+                    job.status, job.error, job.retry_at = RUNNING, '', 0.0
                     self._current = job
                     self._pause.clear()
                     self._save()
                     return job
-                self._lock.wait()
+                self._lock.wait(min(j.retry_at for j in waiting) - now if waiting else None)
             return None
 
     def _run(self) -> None:
@@ -545,16 +558,21 @@ class DownloadManager:
                 memory.release()
                 continue
             self._notify(job)
-            status, error = DONE, ''
+            status, error, offline = DONE, '', False
+            before = job.done_bytes
             events.log.info('%s %s %s', 'automatic' if job.automatic else 'starting', job.kind, job.client)
             try:
                 job.result = self._execute(job)
             except Cancelled:
                 status = PAUSED
-            except (LibraryError, OSError, ValueError, RuntimeError, sqlite3.Error) as failure:
-                status, error = FAILED, str(failure)
+            except (LibraryError, OSError, ValueError, RuntimeError, http.client.HTTPException,
+                    sqlite3.Error) as failure:
+                status, error, offline = FAILED, str(failure), connection_failed(failure)
             events.log.info('%s %s ended: %s%s', job.kind, job.client, status, f', {error}' if error else '')
             with self._lock:
+                if offline and job.automatic:
+                    # Nobody may be there to press Try again, such as after the computer woke up.
+                    status, error = self._wait_for_connection(job, progressed=job.done_bytes > before), ''
                 job.status, job.error, job.speed = status, error, 0.0
                 self._current = None
                 if job.automatic and status in {DONE, FAILED}:
@@ -573,6 +591,13 @@ class DownloadManager:
                     pass            # it then waits only for this run, as the failure in memory says
             self._notify(job)
             memory.release()
+
+    def _wait_for_connection(self, job: Job, *, progressed: bool) -> str:
+        """Set when an automatic update tries again, and return its status until then. Called with the queue lock."""
+        job.losses = 1 if progressed else job.losses + 1
+        job.retry_at = time.monotonic() + RECONNECT[min(job.losses, len(RECONNECT)) - 1]
+        # A game that holds it meanwhile keeps holding it.
+        return PAUSED if job.client in self._game_paused else QUEUED
 
     def _remember(self, job: Job, status: str) -> None:
         """Note when an automatic update failed, before anything can queue it again. Called with the queue lock."""

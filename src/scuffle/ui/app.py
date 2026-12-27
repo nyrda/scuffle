@@ -204,7 +204,8 @@ class MainWindow(QMainWindow):
                 or self.self_update.state in {'waiting', 'downloading'}:
             return False
         if self.downloads and (bool(self.downloads.moving and self.downloads.moving.active)
-                               or any(j.status in {RUNNING, QUEUED} or (j.status == PAUSED and j.held)
+                               or any((j.status in {RUNNING, QUEUED} and not j.reconnecting)
+                                      or (j.status == PAUSED and j.held)
                                       for j in self.downloads.jobs)):
             return False
         return True
@@ -467,7 +468,7 @@ class MainWindow(QMainWindow):
             verb = 'Importing' if job.seed_from else verb
             return (f'{verb} {job.fraction:.0%}' if job.total_bytes else verb), 'active'
         if job and job.status == QUEUED:
-            return 'Queued', 'active'
+            return ('No connection', 'attention') if job.reconnecting else ('Queued', 'active')
         if job and job.status == PAUSED:
             if job.held and job.automatic:
                 return 'Waiting for games', 'attention'
@@ -653,9 +654,10 @@ class MainWindow(QMainWindow):
         texts = [text.split(' · ', 1)[1] if text.startswith(f'{job.fraction:.0%} · ') else text
                  for text in progress_variants(job)]
         # The job that really runs before this one: the current one, then waiting ones.
-        # Paused jobs are skipped by the queue, so they are not named.
+        # Paused jobs are skipped by the queue, so they are not named, and one that waits for the
+        # connection neither waits for another nor keeps one waiting.
         line = [j for j in ([self.downloads.current()] + self.downloads.pending())
-                if j and (j is self.downloads.current() or j.status == QUEUED)]
+                if j and (j is self.downloads.current() or j.status == QUEUED and not j.reconnecting)]
         ahead = line[line.index(job) - 1] if job in line and line.index(job) > 0 else None
         if job.status == QUEUED and ahead:
             texts = [f'Starts after {catalog.get(ahead.client).label}', 'Waiting']

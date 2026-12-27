@@ -1,4 +1,5 @@
 """The diagnostics report: what it tells, and the private data it never carries."""
+import http.client
 import json
 from pathlib import Path
 import sys
@@ -209,7 +210,8 @@ def test_cli_entrypoint_turns_known_runtime_errors_into_clean_exit(monkeypatch):
     monkeypatch.setattr(cli.events, 'setup', lambda: None)
     monkeypatch.setattr(cli.system, 'attach_console', lambda: None)
     for error in (LaunchError('no proton'), RuntimeFailure('close failed'), BridgeError('bridge failed'),
-                  BuildRefused('old build'), CredentialRejected('expired'), TicketRejected('bad ticket')):
+                  BuildRefused('old build'), CredentialRejected('expired'), TicketRejected('bad ticket'),
+                  http.client.IncompleteRead(b'', 5)):
         monkeypatch.setattr(cli, 'main', lambda e=error: (_ for _ in ()).throw(e))
         with pytest.raises(SystemExit) as raised:
             cli.entrypoint()

@@ -82,7 +82,7 @@ class QueuePage(Page):
         place = 0
         movable = [j for j in jobs if j.status in {QUEUED, PAUSED}]
         for job in jobs:
-            place += job.status not in {RUNNING, PAUSED, FAILED}
+            place += job.status not in {RUNNING, PAUSED, FAILED} and not job.reconnecting
             self.show_job(job, labels[job.client], place, movable)
         # Each only when it would change something.
         self.pause_all_button.setEnabled(any(j.status in {QUEUED, RUNNING} for j in jobs))
@@ -127,6 +127,8 @@ class QueuePage(Page):
             state = f'Paused at {job.fraction:.0%}' if job.total_bytes else 'Paused'
         elif job.status == FAILED:
             state = f'Failed · {job.error}'
+        elif job.reconnecting:
+            state = 'Waiting for the connection'
         else:
             state = f'Waiting, number {place} in line'
         details = [d for d in progress_variants(job) if d] if job.status in {RUNNING, PAUSED} else []

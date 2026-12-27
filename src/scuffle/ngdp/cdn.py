@@ -8,6 +8,7 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import contextmanager
 from bisect import bisect_right
+import errno
 import hashlib
 import http.client
 import io
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import ssl
 import stat
@@ -42,6 +44,25 @@ class HTTPStatusError(CDNError):
 
 class IntegrityError(CDNError):
     """Content differs from its advertised size, key, or checksums."""
+
+
+# EADDRNOTAVAIL is what an IPv6 address gives on a computer without any connection.
+UNREACHABLE = {errno.ENETDOWN, errno.ENETUNREACH, errno.ENETRESET, errno.EHOSTDOWN, errno.EHOSTUNREACH,
+               errno.EADDRNOTAVAIL}
+
+
+def connection_failed(error: BaseException) -> bool:
+    """Whether a request failed for want of a connection, so the same request can work later.
+
+    An answer from a server, a certificate that does not verify, damaged content and a disk
+    problem are no such failure. A folder on the network can report a lost connection too, but
+    then the error names a file.
+    """
+    if isinstance(error, ssl.SSLCertVerificationError) or getattr(error, 'filename', None) is not None:
+        return False
+    return isinstance(error, (ConnectionError, TimeoutError, socket.gaierror, ssl.SSLError,
+                              http.client.HTTPException)) or \
+        (isinstance(error, OSError) and error.errno in UNREACHABLE)
 
 
 def _key(key: str | bytes) -> str:
