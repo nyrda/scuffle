@@ -717,11 +717,11 @@ class DownloadManager:
             if seed is not None and job.copy_settings:
                 job.stage, job.step = 'copying_settings', None
                 self._notify(job)
-                result['settings'] = self._copy_settings(seed, result)
+                result['settings'] = self._copy_settings(job, seed, result, cancelled)
             # Reclaim content the previous build needed. A running game or
             # another client's unfinished update defers this to a later job.
             try:
-                job.stage = 'cleaning_up'
+                job.stage, job.step = 'cleaning_up', None
                 self._notify(job)
                 result['cleanup'] = self.library.cleanup(cancelled=cancelled)
             except LibraryError as error:
@@ -767,13 +767,17 @@ class DownloadManager:
             return True
         return False
 
-    def _copy_settings(self, seed: Path, state: dict) -> dict:
-        """Copy WTF and Interface after a successful import. A failure leaves the install as it is."""
+    def _copy_settings(self, job: Job, seed: Path, state: dict, cancelled: Callable[[], bool]) -> dict:
+        """Copy WTF and Interface after a successful import. A failure leaves the install as it is.
+        A pause stops it between files, and the resumed job comes here again for the rest."""
+        def progress(done: int, total: int) -> None:
+            job.step = done, total      # the window looks every second
         source = imports.client_folder(seed, state['product'])
         if source is None:
             return {'error': f'{seed} no longer has this client\'s folder'}
         try:
-            return imports.copy_settings(source, self.library.root / state['folder'], replaceable={
-                'WTF/Config.wtf': default_preferences(state['region'], state['locale'])})
+            return imports.copy_settings(
+                source, self.library.root / state['folder'], progress=progress, cancelled=cancelled,
+                replaceable={'WTF/Config.wtf': default_preferences(state['region'], state['locale'])})
         except (OSError, imports.NotImportable) as error:
             return {'error': str(error)}

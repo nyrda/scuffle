@@ -21,8 +21,8 @@ import uuid
 from typing import Callable, Iterator
 
 from . import catalog, system
-from .ngdp.cdn import CDNClient, TransferCancelled
-from .ngdp.formats import EncodingTable, decode_blte, read_config, read_download, read_install
+from .ngdp.cdn import CDNClient, CDNError, TransferCancelled
+from .ngdp.formats import EncodingTable, decode_blte, read_config, read_download, read_install, verify_blte
 from .ngdp.models import DownloadEntry
 from .ngdp.store import STATE_DIR, CascSource, CascStore, StoreError
 
@@ -106,6 +106,14 @@ def remove_tree(path: Path) -> bool:
 def md5_file(path: Path) -> bytes:
     with path.open('rb') as handle:
         return hashlib.file_digest(handle, 'md5').digest()
+
+
+def intact_blte(path: Path, key: bytes) -> bool:
+    try:
+        verify_blte(path, key)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def default_preferences(region: str, locale: str) -> bytes:
@@ -731,17 +739,21 @@ class Updater:
     def _encoded(self, key: bytes, size: int | None = None) -> Path:
         path = self.metadata / (key.hex() + '.blte')
         if self.store.has(key):
-            if not path.is_file():
+            # A kill or a power loss can cut the file short, so that it exists proves nothing.
+            if not intact_blte(path, key):
                 self.store.extract_to(key, path)
             return path
         if self.source:
             try:
-                self.source.extract_to(key, path)
-                self.check_cancelled()
-                self.store.put(key, path)
-                return path
+                encoded = self.source.read(key)
             except (KeyError, StoreError, OSError):
-                path.unlink(missing_ok=True)
+                pass        # the CDN supplies it
+            else:
+                # Outside, since a full disk would refuse the CDN's copy too.
+                self.check_cancelled()
+                self.store.put(key, encoded)
+                path.write_bytes(encoded)
+                return path
         path = self.client.get_object(key, size)
         # A manifest takes a while to arrive. A pause or a game that started meanwhile comes first.
         self.check_cancelled()
@@ -835,7 +847,10 @@ class Updater:
                 cached = self.client.cache / 'indexes' / (key + '.index')
                 if index.is_file() and not cached.is_file():
                     self.emit('seeding_cdn_index', force=True, index=key)
-                    self.client.seed_index(key, index, group=True)
+                    try:
+                        self.client.seed_index(key, index, group=True)
+                    except (CDNError, OSError):
+                        pass        # damaged or a link. The CDN supplies it if it is needed
         product_path = self.client.get_product_config(version['ProductConfig'])
         product = json.loads(product_path.read_bytes())
         config = product.get('all', {}).get('config', {})
@@ -890,9 +905,10 @@ class Updater:
                         continue
                     try:
                         encoded = self.source.read(key)
-                        self.store.put(key, encoded)
                     except (KeyError, StoreError, OSError):
-                        continue
+                        continue        # the CDN supplies it
+                    # Outside, since a full disk would refuse every other object too.
+                    self.store.put(key, encoded)
                     seeded += 1; completed += 1; done_bytes += len(encoded)
                     if seeded % 2048 == 0:
                         self.store.checkpoint()

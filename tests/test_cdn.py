@@ -587,6 +587,18 @@ class CDNTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), data)
         self.assertEqual(victim.read_bytes(), b"leave this alone")
 
+    def test_an_index_is_seeded_into_a_cache_folder_the_user_linked_elsewhere(self):
+        key, data = index_file([(bytes.fromhex("11" * 16), 27, 123)])
+        source = self.cache / "source.index"
+        source.write_bytes(data)
+        drive = self.cache / "other-drive"
+        drive.mkdir()
+        (self.cache / "linked").symlink_to(drive, target_is_directory=True)
+        client = CDNClient(self.cache / "linked", "eu", "wowf")
+        self.clients.append(client)
+        client.seed_index(key, source)
+        self.assertEqual((drive / "indexes" / (key + ".index")).read_bytes(), data)
+
     def test_bulk_bytes_avoids_transient_object_files(self):
         objects = [blte(payload) for payload in (b"one", b"two")]
         archive_data = b"".join(data for _, data in objects)

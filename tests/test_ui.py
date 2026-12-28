@@ -351,6 +351,22 @@ def test_files_cannot_be_checked_while_the_game_runs(qt, window, tmp_path, monke
     assert window.status('wowf') == ('Running', 'active')
 
 
+def test_a_file_check_cannot_take_the_place_of_a_paused_import(qt, window, tmp_path, monkeypatch):
+    from scuffle.downloads import PAUSED, Job
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+    monkeypatch.setattr(window.library, 'state', lambda code: {'version': '1.0.0.1', 'region': 'eu',
+                                                                'locale': 'enUS'} if code == 'wowf' else None)
+    # Closed while it copied settings: the client is installed, and a new start knows no sizes.
+    window.downloads.jobs.append(Job('wowf', 'install', status=PAUSED, seed_from=str(tmp_path / 'bnet'),
+                                     copy_settings=True))
+    window.populate()
+    window.client_list.select('wowf')
+    window.refresh()
+    assert not window.client_page.verify_action.isEnabled()
+    assert window.client_page.primary.text() == 'Resume'
+
+
 def test_the_download_bar_cannot_switch_clients_during_a_sign_in(qt, window, monkeypatch):
     monkeypatch.setattr(pages.sign_in, 'open_browser', lambda url: None)
     before = window.selected()

@@ -694,7 +694,8 @@ class MainWindow(QMainWindow):
     def lock_menu_actions(self, now: Situation) -> None:
         """Grey out what the ⋯ menu cannot do now, with the reason where there is one to give."""
         page = self.client_page
-        if now.moving:
+        # A file check would take the place of a paused import, which may still have settings to copy.
+        if now.moving or (now.downloading and now.job.seed_from):
             page.verify_action.setEnabled(False)
         reason = self.uninstall_reason(now.code)
         page.uninstall_action.setEnabled(bool(now.state) and not reason)

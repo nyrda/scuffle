@@ -5,6 +5,7 @@ public network endpoint, or actual game executable is used by these tests.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -42,6 +43,7 @@ def Updater(root, client, product="wowf", **kwargs):
     return LibraryUpdater(Library(root), product, client, **kwargs)
 from scuffle.ngdp.formats import FormatError, parse_psv
 from scuffle.ngdp.store import CascSource, CascStore, SPAN_HEADER_SIZE, StoreError, bucket_for_key
+from test_cdn import index_file
 
 
 def md5(value):
@@ -108,7 +110,7 @@ def encoding_manifest(objects):
 class SyntheticBuild:
     def __init__(self, version="0.0.1.1", *, executable_path="Wow.exe", changed=b"version one",
                  region="eu", locale="enUS", shared_keyring=None, version_keyring=None,
-                 product="wowf", folder="_forever_"):
+                 product="wowf", folder="_forever_", archive_group=None):
         self.common = object_for(b"unchanged content kept across builds")
         self.changed = object_for(changed)
         self.wow = object_for(b"MZ\0inert synthetic executable; never run\n" + changed)
@@ -130,7 +132,9 @@ class SyntheticBuild:
             lines += [f"{name} = {obj.ckey.hex()} {obj.ekey.hex()}",
                       f"{name}-size = {len(obj.decoded)} {len(obj.encoded)}"]
         build = ("\n".join(lines) + "\n").encode()
-        cdn = b"archives =\n"
+        self.indexes = dict([archive_group] if archive_group else [])
+        cdn = (f"archives = {'ab' * 16}\narchive-group = {archive_group[0]}\n".encode() if archive_group
+               else b"archives =\n")
         product = json.dumps({"all": {"config": {"product": product, "update_method": "ngdp",
                                                    "supported_locales": [locale],
                                                    "shared_container_default_subfolder": folder}}}).encode()
@@ -300,6 +304,8 @@ def public_fixture_server(build, *, outage=lambda path: None):
     for key, payload in build.objects.items():
         value = key.hex()
         routes[f"/tpr/wow/data/{value[:2]}/{value[2:4]}/{value}"] = payload
+    for key, payload in build.indexes.items():
+        routes[f"/tpr/wow/data/{key[:2]}/{key[2:4]}/{key}.index"] = payload
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -514,6 +520,80 @@ def test_seed_install_reads_verified_objects_without_changing_source(tmp_path):
              for path in seed.rglob("*") if path.is_file()}
     assert after == before
     assert (root / "_forever_/Wow.exe").read_bytes() == build.wow.decoded
+
+
+def seed_store(folder, build, *, without=()):
+    """An installation to import from that holds the build's objects."""
+    with CascStore(folder) as store:
+        for key, payload in build.objects.items():
+            if key not in without:
+                store.put(key, payload)
+        store.publish()
+    return folder
+
+
+@pytest.mark.parametrize("damage", ["damaged", "linked"])
+def test_an_unusable_group_index_of_the_seed_comes_from_the_cdn(tmp_path, damage):
+    key, index = index_file([(b"\x11" * 16, 27, 123)], offsets=6)
+    build = SyntheticBuild(archive_group=(key, index))
+    seed = seed_store(tmp_path / "seed", build, without=[build.common.ekey])
+    (seed / "Data/indices").mkdir()
+    found = seed / "Data/indices" / (key + ".index")
+    if damage == "linked":
+        (tmp_path / "elsewhere.index").write_bytes(index)
+        found.symlink_to(tmp_path / "elsewhere.index")
+    else:
+        found.write_bytes(bytes(len(index)))
+    with public_fixture_server(build) as (origin, requests):
+        with CDNClient(tmp_path / "cache", "eu", "wowf", metadata_base=origin, allow_http=True,
+                       workers=2, retries=1, timeout=2) as client:
+            result = run_build(tmp_path / "fresh", client, seed_from=seed)
+    assert result["complete"] and result["downloaded_objects"] == 1
+    assert [path for path, _ in requests if path.endswith(".index")] == [f"/tpr/wow/data/{key[:2]}/{key[2:4]}/{key}.index"]
+
+
+@pytest.mark.parametrize("refused", ["encoding", "common"])
+def test_a_full_disk_ends_an_import_at_the_first_object_it_refuses(tmp_path, monkeypatch, refused):
+    build = SyntheticBuild()
+    seed = seed_store(tmp_path / "seed", build)
+    client = FixtureCDN(build, tmp_path / "cache")
+    put, failed = CascStore.put, []
+    def full_disk(store, key, source, **kwargs):
+        if failed or key == getattr(build, refused).ekey:
+            failed.append(key)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        put(store, key, source, **kwargs)
+    monkeypatch.setattr(CascStore, "put", full_disk)
+    with pytest.raises(OSError, match="No space left"):
+        run_build(tmp_path / "fresh", client, seed_from=seed)
+    # Neither the rest of the source was read nor the CDN asked for what the disk cannot take.
+    assert len(failed) == 1 and not client.metadata_keys and not client.fetched_keys
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="Needs a file that is always full")
+def test_a_full_disk_ends_an_import_at_a_manifest_that_does_not_fit_beside_the_store(tmp_path):
+    build = SyntheticBuild()
+    seed = seed_store(tmp_path / "seed", build)
+    client = FixtureCDN(build, tmp_path / "cache")
+    with updater_for(tmp_path / "fresh", client, seed_from=seed) as updater:
+        (updater.metadata / (build.encoding.ekey.hex() + ".blte")).symlink_to("/dev/full")
+        with pytest.raises(OSError, match="No space left"):
+            updater.run()
+    assert not client.metadata_keys and not client.fetched_keys
+
+
+def test_a_manifest_cut_short_by_a_power_loss_is_extracted_again(tmp_path):
+    root, build = tmp_path / "install", SyntheticBuild()
+    seed = seed_store(tmp_path / "seed", build)
+    run_build(root, FixtureCDN(build, tmp_path / "first"), seed_from=seed)
+    # The store synced its segments. These copies beside it reached the drive only in part.
+    for obj in (build.encoding, build.install, build.download):
+        encoded = root / ".scuffle/metadata" / (obj.ekey.hex() + ".blte")
+        encoded.write_bytes(obj.encoded[:-1])
+        encoded.with_suffix(".decoded").write_bytes(b"")
+    client = FixtureCDN(build, tmp_path / "again")
+    assert run_build(root, client)["complete"]
+    assert not client.metadata_keys and not client.fetched_keys
 
 
 def test_second_updater_cannot_take_the_install_lock(tmp_path):
