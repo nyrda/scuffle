@@ -1,4 +1,6 @@
 """Every test runs with its own configuration, data and cache folders."""
+from contextlib import contextmanager
+import errno
 import ipaddress
 import os
 import socket
@@ -153,3 +155,22 @@ def sign_in_site(no_network, monkeypatch):
     yield site
     site.server.shutdown()
     site.server.server_close()
+
+
+@pytest.fixture
+def unreadable(monkeypatch):
+    """Make looking at a path, and at what lies in it, fail as on a drive that has gone bad."""
+    @contextmanager
+    def fail(path):
+        path = os.path.realpath(path)
+        def failing(original):
+            def look(name, *args, **kwargs):
+                if isinstance(name, (str, os.PathLike)) and (os.fspath(name) + os.sep).startswith(path + os.sep):
+                    raise OSError(errno.EIO, 'Input/output error', os.fspath(name))
+                return original(name, *args, **kwargs)
+            return look
+        with monkeypatch.context() as patch:
+            for name in ('stat', 'lstat'):
+                patch.setattr(os, name, failing(getattr(os, name)))
+            yield
+    return fail

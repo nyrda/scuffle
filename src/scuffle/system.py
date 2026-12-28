@@ -94,6 +94,19 @@ def _wait_for_lock(handle) -> None:
             continue
 
 
+def present(path: Path) -> bool:
+    """Whether anything is at path, also a broken link. Raises when the system cannot tell.
+
+    Path.exists() answers False for an unreadable drive or folder too. Whoever deletes or
+    overwrites because something is absent has to ask here instead.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def sync_directory(path: Path) -> None:
     """Make a rename or creation inside path durable.
 

@@ -2596,6 +2596,23 @@ def test_a_start_whose_check_meets_a_just_queued_automatic_update_goes_ahead_of_
     assert automatic(window, 'wowf') == ('update', PAUSED, True)
 
 
+def test_an_update_check_that_cannot_read_the_folder_does_not_block_the_next(qt, window, tmp_path, monkeypatch):
+    window.settings.root = str(tmp_path / 'games')
+    window.open_library()
+
+    def unreadable():
+        raise OSError('Input/output error')
+    with monkeypatch.context() as patch:
+        patch.setattr(window.library, 'installed', unreadable)
+        with pytest.raises(OSError, match='Input/output'):
+            window.updates.check()
+    assert not window.updates.checking
+    answers = []
+    window.updates.checked.connect(answers.append)
+    window.check_now()
+    wait_until(qt, lambda: answers == [{}])
+
+
 def test_the_update_check_answers_before_recording_configurations_and_only_for_its_folder(qt, window, tmp_path,
                                                                                          monkeypatch):
     from scuffle.library import Library

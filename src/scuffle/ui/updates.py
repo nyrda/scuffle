@@ -32,11 +32,12 @@ class Updates(Part):
         if not window.library:
             return
         library = window.library
+        installed = library.installed()     # raises for a folder that cannot be read, so before the check counts as begun
         self.checking = True
 
         def work():
             found, current = {}, []
-            for code in library.installed():
+            for code in installed:
                 try:
                     cdn = CDNClient(cache_dir(), library.state(code)['region'], code)
                     if update_available(library, code, cdn):

@@ -36,23 +36,39 @@ containment and refuses symlinks, junctions and anything mounted inside, such as
 a bind mount, in game files, state, backups, and the CASC store. Linux bind mounts
 of the same file system share its device number, so the mount table decides.
 
-Before moving any files, it atomically writes `.scuffle/uninstall.json`.
-Readers immediately treat that client as not installed. The game folder moves
-to `.scuffle-trash-<uuid>`, selected settings move to the backup, and the
-client's state folder moves into the trash too. Removal then rewrites
-`.build.info` and removes the journal. Only renames come before that point, so
-the client is either installed or removed. Deleting the trash and the cleanup
-come after it and are best effort. A file that cannot be deleted, such as one
-held open, stays in the trash and goes with the next library operation. It
-never blocks other clients. The cleanup uses a zero compaction threshold. Other
-clients' plans keep shared content alive. It waits while another client is
-running, or has any unfinished download or update. Compaction gives a moved
-object its new location in one commit and publishes the index before deleting a
-segment, so a crash keeps every object. Every lock acquisition recovers an
-interrupted removal, and startup queues recovery on the worker. Recovery is
-idempotent across each rename and deletion. Once started, removal cannot pause
-or cancel. Unstarted uninstall jobs are ignored when restoring `downloads.json`,
-so a new launch never deletes a client from an old, uncommitted confirmation.
+Before moving any files, it atomically writes `.scuffle/uninstall.json`. Readers
+immediately treat that client as not installed. The game folder moves to
+`.scuffle-trash-<uuid>`, selected settings move to the backup, and the client's
+state folder moves into the trash too. Removal then rewrites `.build.info` and
+removes the journal. Only renames come before that point, so the client is
+either installed or removed. Each rename syncs both folders it changes. Deleting
+the trash and the cleanup come after it and are best effort. A file that cannot
+be deleted, such as one held open, stays in the trash and goes with the next
+library operation. It never blocks other clients. An older trash is only deleted
+while no journal exists, since an unfinished removal's trash can still hold the
+settings.
+
+A path that cannot be read, such as on a failing drive, never counts as absent
+where that would lead to deleting or overwriting. The error stops the work.
+
+The cleanup uses a zero compaction threshold. Other clients' plans keep shared
+content alive. It waits while another client is running, or has any unfinished
+download or update. Compaction gives a moved object its new location in one
+commit and publishes the index before deleting a segment, so a crash keeps every
+object. The store forgets the segment durably before its file goes. A file left
+without its record is not taken on again, and the next cleanup deletes it. A
+record without its file is dropped when no object is in it, which is what a
+power loss left in earlier versions. When objects are in it, the store refuses
+to open, since they are lost.
+
+Every lock acquisition recovers an interrupted removal, and startup queues
+recovery on the worker. Recovery is idempotent across each rename and deletion.
+Once the trash exists, the game folder is in it, so a folder an addon manager
+made in the old place since stays untouched. Before that, a game folder without
+the client's own `.flavor.info` stops the removal, and the message asks the user
+to move it away. Once started, removal cannot pause or cancel. Unstarted
+uninstall jobs are ignored when restoring `downloads.json`, so a new launch
+never deletes a client from an old, uncommitted confirmation.
 
 ### Moving the installation folder
 

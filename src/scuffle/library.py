@@ -67,12 +67,14 @@ def mount_points() -> list[Path]:
     if not sys.platform.startswith('linux'):
         return []
     try:
-        text = Path('/proc/self/mountinfo').read_text()
+        table = Path('/proc/self/mountinfo').read_bytes()
     except OSError:
         # Without it a bind mount of the same file system cannot be told apart, so nothing is deleted.
         raise LibraryError('Linux mount information is unreadable, so nothing is deleted') from None
-    unescape = lambda field: re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), field)
-    return [Path(unescape(line.split(' ')[4])) for line in text.splitlines() if len(line.split(' ')) > 4]
+    # Bytes, since a folder's name can hold what Python takes for the end of a line, or no valid text.
+    # The kernel escapes only line feeds, tabs, spaces and backslashes.
+    unescape = lambda field: re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m.group(1), 8)]), field)
+    return [Path(os.fsdecode(unescape(line.split(b' ')[4]))) for line in table.split(b'\n') if line.count(b' ') > 3]
 
 
 KEPT_FOLDERS = {'wtf', 'interface', 'screenshots'}     # the user's settings, addons and pictures
@@ -86,13 +88,15 @@ def remove_tree(path: Path) -> bool:
             raise error
         for target in (os.path.dirname(name), name):
             try:
-                os.chmod(target, os.stat(target, follow_symlinks=False).st_mode | stat.S_IWRITE | stat.S_IEXEC)
+                mode = os.lstat(target).st_mode
+                if not stat.S_ISLNK(mode):      # chmod would change what the link points to
+                    os.chmod(target, mode | stat.S_IWRITE | stat.S_IEXEC)
             except OSError:
                 pass
         function(name)
-    if not path.exists():
-        return True
     try:
+        if not system.present(path):
+            return True
         if sys.version_info >= (3, 12):
             shutil.rmtree(path, onexc=retry)
         else:
@@ -229,16 +233,17 @@ class Library:
                     # Checked under the lock, which the move holds while it writes the marker.
                     raise LibraryError('This installation folder is being moved. Scuffle finishes or '
                                        'undoes the move when it starts.')
-                if self.uninstall_record.exists():
+                if system.present(self.uninstall_record):
                     self.recovered_uninstall = self._finish_uninstall()
-                elif not self.uninstall_record.is_symlink():
+                else:
+                    # Only without a record. An unfinished uninstall's trash can hold the settings to keep.
                     self.sweep_trash()
                 yield self
         except system.LockBusy:
             raise LibraryError('Another Scuffle operation is using this installation') from None
 
     def moving(self) -> bool:
-        return self.move_record.exists() or self.move_record.is_symlink()
+        return system.present(self.move_record)
 
     # Clients
 
@@ -255,12 +260,19 @@ class Library:
             return None
 
     def installed(self) -> list[str]:
-        if not self.clients_dir.is_dir():
+        # Any product code, since the catalog grows with what Blizzard publishes. A link that
+        # leads nowhere is no state, as in state().
+        return [path.parent.name for path in self._client_files('state.json', catalog.is_product)
+                if path.parent.name != self.uninstalling() and path.exists()]
+
+    def _client_files(self, name: str, wanted=lambda code: True) -> list[Path]:
+        """Every client's file of that name. A client that cannot be read raises, since cleanup
+        would delete the content of one that is left out. Folders not wanted are not looked into."""
+        try:
+            clients = sorted(self.clients_dir.iterdir())
+        except FileNotFoundError:
             return []
-        # Any product code, since the catalog grows with what Blizzard publishes.
-        return sorted(p.name for p in self.clients_dir.iterdir()
-                      if catalog.is_product(p.name) and p.name != self.uninstalling()
-                      and (p / 'state.json').is_file())
+        return [client / name for client in clients if wanted(client.name) and system.present(client / name)]
 
     # Uninstall is a roll-forward transaction. The durable record hides the client
     # before any files move; locked() finishes it before another writer proceeds.
@@ -299,9 +311,11 @@ class Library:
         inside = [point for point in mount_points() if point.is_relative_to(real)]
         if inside:
             raise LibraryError(f'Uninstall refuses another file system mounted at {inside[0]}')
-        if path.exists() and foreign(path):
+        if not system.present(path):
+            return
+        if foreign(path):
             raise LibraryError(f'Uninstall refuses another file system: {path.relative_to(self.root)}')
-        if path.is_dir():
+        if stat.S_ISDIR(path.lstat().st_mode):
             def unreadable(error):
                 # A folder that cannot be listed cannot be checked, so it is not deleted.
                 raise LibraryError(f'Uninstall cannot check {error.filename}') from error
@@ -325,10 +339,16 @@ class Library:
                 continue
             for name in ('state.json', 'pending.json'):
                 snapshot = other / name
-                if snapshot.exists() and json.loads(snapshot.read_text()).get('folder', '').casefold() == folder.casefold():
+                if system.present(snapshot) and json.loads(snapshot.read_text()).get('folder', '').casefold() == folder.casefold():
                     raise LibraryError('Another client owns this folder; uninstall refused')
-        if game.exists() and (game / '.flavor.info').read_bytes() != flavor_info(code):
-            raise LibraryError('The game folder does not belong to this client')
+        if system.present(game):
+            try:
+                flavor = (game / '.flavor.info').read_bytes()
+            except FileNotFoundError:
+                flavor = None       # such as a folder another program made
+            if flavor != flavor_info(code):
+                raise LibraryError(f'{game} does not belong to {catalog.get(code).label}. Move that folder '
+                                   'out of the installation folder, then try again')
         return game
 
     def uninstall(self, code: str, *, keep_settings: bool = True, progress=None) -> dict:
@@ -354,7 +374,7 @@ class Library:
         token = uuid.uuid4().hex
         record = {'code': code, 'folder': state['folder'], 'token': token, 'keep_settings': keep_settings}
         for name in (f'.scuffle-trash-{token}', f'Scuffle-backup-{code}-{token}'):
-            if self._removal_path(name).exists():
+            if system.present(self._removal_path(name)):
                 raise LibraryError('Uninstall destination already exists')
         atomic_json(self.uninstall_record, record)
         return self._finish_uninstall(progress=progress)
@@ -369,38 +389,40 @@ class Library:
         self.reject_symlinks()
         for path in (self.state_dir, self.root / 'Data', self.root / '.build.info'):
             self._removal_tree(path)
-        game = self._uninstall_folder(code, record['folder'])
         trash = self._removal_path(f'.scuffle-trash-{token}')
+        # Once the trash exists the game folder has left its place. What is there now was made
+        # since, such as by an addon manager. It is not this uninstall's to check or delete.
+        game = None if system.present(trash) else self._uninstall_folder(code, record['folder'])
         backup = self._removal_path(f'Scuffle-backup-{code}-{token}')
         client = self._removal_path(f'{STATE_DIR}/clients/{code}')
-        for path in (game, trash, backup, client):
+        for path in (trash, backup, client):
             self._removal_tree(path)
         emit = progress or (lambda event: None)
         emit({'stage': 'uninstalling'})
-        if game.exists():
+        if game and system.present(game):
             if any(self._executable_running(path) for path in game.iterdir()
                    if GAME_EXECUTABLE.fullmatch(path.name)):
                 raise LibraryError('Close the client before recovering its uninstall')
-            if trash.exists():
-                raise LibraryError('Both game and uninstall trash exist; refusing to overwrite either')
             os.rename(game, trash)
             system.sync_directory(self.root)
-        if record['keep_settings'] and trash.exists():
+        if record['keep_settings'] and system.present(trash):
             for source in trash.iterdir():
                 if source.name.casefold() in KEPT_FOLDERS:
                     backup.mkdir(exist_ok=True)
                     system.sync_directory(self.root)
                     destination = self._removal_path(f'{backup.name}/{source.name}')
-                    if destination.exists():
+                    if system.present(destination):
                         raise LibraryError('Settings backup already exists; refusing to overwrite it')
                     os.rename(source, destination)
                     system.sync_directory(backup)
                     system.sync_directory(trash)
         # The client's own state goes into the trash too. A rename cannot half fail, so once
         # the record is gone the client is uninstalled, whatever deleting the trash meets.
-        if client.exists():
+        if system.present(client):
             trash.mkdir(exist_ok=True)
+            system.sync_directory(self.root)
             os.rename(client, trash / '.scuffle-client')
+            system.sync_directory(trash)
             system.sync_directory(self.clients_dir)
         # The record already excludes this state from build.info and from readers.
         self.write_build_info()
@@ -517,7 +539,7 @@ class Library:
     def settle_build_info(self) -> bool:
         """Rewrite .build.info from the installed states when a refresh stopped between the two.
         Call inside locked(). An update under way writes it itself. Returns whether it was rewritten."""
-        if self.clients_dir.is_dir() and any(self.clients_dir.glob('*/pending.json')):
+        if self._client_files('pending.json', catalog.is_product):
             return False
         path = self.root / '.build.info'
         expected = build_info([self.state(code) for code in self.installed()])
@@ -572,14 +594,16 @@ class Library:
         an unfinished update, its plan already describes the new build while
         the old one is still in use, so cleanup waits until it finished.
         """
-        plans = sorted(self.clients_dir.glob('*/plan.sqlite')) if self.clients_dir.is_dir() else []
+        plans = self._client_files('plan.sqlite')
         # A client being installed may be planning again, with a plan that does not list
         # what it already downloaded yet. Its content stays until it finished.
-        for pending in sorted(self.clients_dir.glob('*/pending.json')) if self.clients_dir.is_dir() else []:
+        for pending in self._client_files('pending.json'):
             code = pending.parent.name
             name = catalog.get(code).label if catalog.is_product(code) else code
             raise LibraryError(f'Finish the {name} {"update" if self.state(code) else "download"} before cleaning up')
-        for code in self.installed():
+        # Not installed(), which leaves out a client whose state is a link that leads nowhere.
+        for state in self._client_files('state.json', catalog.is_product):
+            code = state.parent.name
             if self.running(code):
                 raise LibraryError(f'Close {catalog.get(code).label} before cleaning up')
             if not self._plan_describes(code):
@@ -992,7 +1016,7 @@ class Updater:
         shutil.rmtree(self.client_dir / 'staging', ignore_errors=True)
         atomic_bytes(game / '.flavor.info', flavor_info(self.code))
         preferences = contained(game, 'WTF/Config.wtf')
-        if not preferences.exists():
+        if not system.present(preferences):
             atomic_bytes(preferences, default_preferences(self.region, self.locale))
         total, size = self.plan.totals()[:2]
         state = self.snapshot | {'complete': True, 'objects': total, 'encoded_bytes': size,

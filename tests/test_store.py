@@ -848,6 +848,121 @@ def test_compaction_interrupted_mid_move_keeps_the_object_another_client_needs(t
         assert casc.read(needed) == dict(objects)[needed]
 
 
+@pytest.fixture
+def mostly_dead_segment(tmp_path, monkeypatch):
+    """A published store whose first segments hold little that is needed, the needed objects, those
+    no client needs, and the list of needed keys for a cleanup."""
+    import sqlite3
+    from scuffle.ngdp import store as module
+    monkeypatch.setattr(module, "SEGMENT_SIZE", 2048)          # a few objects per segment
+    objects = [blte(os.urandom(300) + bytes([i]), table=False) for i in range(8)]
+    needed, unneeded = [objects[1], *objects[-2:]], [objects[0], *objects[2:-2]]
+    root = tmp_path / "install"
+    with CascStore(root) as casc:
+        for key, data in objects:
+            casc.put(key, data)
+        casc.publish()
+        assert casc._location(needed[0][0])[0] == 0 < casc._location(needed[-1][0])[0]
+    live = tmp_path / "live.sqlite"
+    with sqlite3.connect(live) as db:
+        db.execute("CREATE TABLE keys(ekey BLOB PRIMARY KEY) WITHOUT ROWID")
+        db.executemany("INSERT INTO keys VALUES(?)", [(key,) for key, _ in needed])
+    db.close()
+    return root, needed, unneeded, live
+
+
+def test_cleanup_forgets_a_segment_durably_before_its_file_goes(mostly_dead_segment, monkeypatch):
+    root, _, _, live = mostly_dead_segment
+    statements, deleted = [], []
+    unlink = Path.unlink
+    def watch(path, *args, **kwargs):
+        if path.name.startswith("data."):
+            forgotten = max(i for i, sql in enumerate(statements) if sql.startswith("DELETE FROM segments"))
+            committed = statements.index("COMMIT", forgotten)
+            # In WAL mode only a commit under synchronous=FULL reaches the disk before it returns.
+            deleted.append([sql for sql in statements[:committed] if sql.startswith("PRAGMA synchronous")][-1])
+        unlink(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", watch)
+    with CascStore(root) as casc:
+        casc._db.set_trace_callback(statements.append)
+        assert casc.compact(live)["deleted_segments"] == len(deleted) > 0
+    assert set(deleted) == {"PRAGMA synchronous=FULL"}
+
+
+@pytest.mark.parametrize("change", ["DELETE ON objects", "DELETE ON segments", "UPDATE OF durable_end ON segments"])
+def test_a_cleanup_that_cannot_forget_reports_why_and_can_run_again(mostly_dead_segment, change):
+    import sqlite3
+    root, needed, _, live = mostly_dead_segment
+    with CascStore(root) as casc:
+        # The change fails inside its transaction, as when the disk is full.
+        casc._db.execute(f"CREATE TEMP TRIGGER fail BEFORE {change} BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        with pytest.raises(sqlite3.Error, match="disk full"):
+            casc.compact(live)
+        casc._db.execute("DROP TRIGGER fail")
+        assert casc.compact(live)["deleted_segments"] > 0
+        assert casc.verify_indexes() and all(casc.read(key) == data for key, data in needed)
+
+
+def test_a_deleted_segment_whose_row_a_power_loss_brought_back_does_not_lock_the_store(mostly_dead_segment):
+    import sqlite3
+    root, needed, _, live = mostly_dead_segment
+    with CascStore(root) as casc:
+        row = casc._db.execute("SELECT * FROM segments WHERE segment=0").fetchone()
+        casc.compact(live)
+    assert row[1] and not (root / "Data/data/data.000").exists()
+    with sqlite3.connect(root / ".scuffle/store.sqlite") as db:
+        db.execute("INSERT INTO segments VALUES(?,?,?)", row)
+    db.close()
+    with CascStore(root) as casc:
+        assert all(casc.read(key) == data for key, data in needed)
+        assert casc.verify_indexes()
+
+
+def test_a_cleanup_that_stops_before_it_deletes_a_segment_leaves_the_store_whole(mostly_dead_segment, monkeypatch):
+    root, needed, unneeded, live = mostly_dead_segment
+    unlink = Path.unlink
+    def refuse(path, *args, **kwargs):
+        if path.name.startswith("data."):
+            raise PermissionError("in use")
+        unlink(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse)
+        with CascStore(root) as casc, pytest.raises(PermissionError, match="in use"):
+            casc.compact(live)
+    segment = root / "Data/data/data.000"
+    assert segment.exists()
+    for _ in range(2):
+        casc = CascStore(root)
+        try:
+            assert casc.verify_indexes()
+            assert all(casc.read(key) == data for key, data in needed)
+            assert not any(casc.has(key) for key, _ in unneeded)
+        finally:                    # as a crash ends it, without the checkpoint of close()
+            casc._db.close()
+            casc._lock_file.close()
+    with CascStore(root) as casc:
+        casc.compact(live)
+        assert casc.verify_indexes()
+    assert not segment.exists()
+
+
+@pytest.mark.parametrize("step", ["append", "repair"])
+def test_a_segment_that_cannot_be_looked_at_is_never_emptied(tmp_path, unreadable, step):
+    key, data = blte(b"stored before the drive failed")
+    segment = tmp_path / "Data/data/data.000"
+    with CascStore(tmp_path) as casc:
+        casc.put(key, data)
+        casc.publish()
+        before = segment.read_bytes()
+        if step == "append":
+            with unreadable(segment), pytest.raises(OSError, match="Input/output"):
+                casc.put(*blte(b"next"))
+    if step == "repair":
+        with unreadable(segment), pytest.raises(OSError, match="Input/output"):
+            CascStore.recover_damaged_segments(tmp_path)
+    assert segment.read_bytes() == before
+
+
 def forget_and_publish(root, objects, keep):
     """Cleanup forgets the objects no client needs and leaves their bytes, as below its threshold."""
     import sqlite3
