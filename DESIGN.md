@@ -401,7 +401,9 @@ the region in settings. Before the job takes the library lock it checks that the
 `.build.info`, `Data` and CASC indexes. A source on a disconnected drive fails
 the job with that reason before anything is read or planned. A source that
 disappears while it is read makes the seed skip the missing objects, and the
-CDN supplies them. Every stored object is verified either way.
+CDN supplies them, as it does an archive-group index that is damaged in the
+source. Every stored object is verified either way. An object the installation
+folder cannot take, such as on a full disk, ends the import at once.
 
 The source is only ever read. The seed opens it read-only and keeps its index
 cache in the library's state folder. Enqueueing refuses a source that contains
@@ -444,9 +446,16 @@ walks the source client's `WTF` and `Interface` folders without following
 links, copies regular files only and reuses a target folder of the same name in
 any case, such as the `INTERFACE` an install creates. An existing file is kept
 unless it is still byte for byte the `Config.wtf` the install wrote. Each file
-is written through a temporary file and renamed, so a crash leaves no partial
-file that a later run would keep. A target folder that is a link is skipped. A
-failed copy is reported on the client page and leaves the install complete.
+is written through a temporary file, synced and renamed, so neither a crash nor
+a power loss leaves a partial file that a later run would keep. Several files
+are copied at a time, since most of the time goes into waiting for the drive.
+The folders are synced last. The client shows how many files are done. A pause
+or closing Scuffle stops the copy between files. The import then stays in the
+queue, and resuming it copies the rest. Files that already have the source's
+content count as copied, so the final count covers the earlier runs. Verify is
+not offered meanwhile, since a job of another kind would replace the import. A
+target folder that is a link is skipped. A failed copy is reported on the client
+page and leaves the install complete.
 
 Adopting a wowupdater installation stays on the command line. It renames the
 source into the installation folder, which conflicts with leaving an imported

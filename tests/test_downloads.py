@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+from scuffle import imports
 from scuffle.downloads import DONE, FAILED, PAUSED, QUEUED, RUNNING, DownloadManager
 from scuffle.library import Cancelled, Library, Plan, atomic_json
 from scuffle.ngdp.models import DownloadEntry
@@ -505,16 +506,17 @@ def tree(folder):
             for p in sorted(folder.rglob('*'))}
 
 
-def test_an_import_seeds_the_install_and_copies_settings_without_changing_the_source(managers, tmp_path):
-    from test_library import FixtureCDN, SyntheticBuild
+def importable(tmp_path):
+    """An installation that holds a whole build, and the CDN that publishes the build."""
+    from test_library import FixtureCDN, SyntheticBuild, seed_store
     build = SyntheticBuild()
-    with CascStore(tmp_path / 'store') as store:
-        for key, payload in build.objects.items():
-            store.put(key, payload)
-        store.publish()
-    source = battle_net_copy(tmp_path / 'store', tmp_path / 'bnet/World of Warcraft')
+    source = battle_net_copy(seed_store(tmp_path / 'store', build), tmp_path / 'bnet/World of Warcraft')
+    return source, FixtureCDN(build, tmp_path / 'cache')
+
+
+def test_an_import_seeds_the_install_and_copies_settings_without_changing_the_source(managers, tmp_path):
+    source, cdn = importable(tmp_path)
     before = tree(source)
-    cdn = FixtureCDN(build, tmp_path / 'cache')
     manager = managers()
     manager.client_factory = lambda code, region: cdn
     manager.enqueue('wowf', 'install', seed_from=str(source), copy_settings=True)
@@ -530,6 +532,53 @@ def test_an_import_seeds_the_install_and_copies_settings_without_changing_the_so
     assert [n for n in os.listdir(game) if n.lower() == 'interface'] == ['INTERFACE']
     assert result['settings']['copied'] == 3
     assert tree(source) == before
+
+
+def test_closing_stops_the_settings_copy_between_files_and_a_resumed_import_copies_the_rest(
+        managers, tmp_path, monkeypatch):
+    source, cdn = importable(tmp_path)
+    addon = source / '_forever_/Interface/AddOns/Bag'
+    for index in range(200):
+        (addon / f'{index}.lua').write_bytes(b'code %d' % index)
+
+    def run(manager, closes):
+        """What the worker does until Scuffle closes."""
+        manager.client_factory = lambda code, region: cdn
+        manager.listeners.append(lambda job: manager._stopping or (closes(job) and manager.shutdown()))
+        manager.enqueue('wowf', 'install')         # Resume
+        REAL_DOWNLOAD_RUN(manager)
+        return manager.job('wowf')
+
+    # Closed before the first file, so the Config.wtf the install wrote is still there to replace.
+    manager = managers()
+    manager.enqueue('wowf', 'install', seed_from=str(source), copy_settings=True)
+    game = manager.library.root / '_forever_'
+    assert run(manager, lambda job: job.stage == 'copying_settings').status == PAUSED
+    assert b'gxWindow' not in (game / 'WTF/Config.wtf').read_bytes() and not (game / 'WTF/Account').exists()
+    (game / 'WTF/Account/ME').mkdir(parents=True)
+    (game / 'WTF/Account/ME/bindings-cache.wtf').write_bytes(b'made here')
+
+    # Closed again halfway. Several threads copy, so the count of the moment is asked, not each step.
+    manager, copied, copy = managers(), [], imports._copy_file
+    def close_halfway(*args):
+        copy(*args)
+        copied.append(args)
+        if len(copied) >= 50 and not manager._stopping:
+            manager.shutdown()
+    monkeypatch.setattr(imports, '_copy_file', close_halfway)
+    assert run(manager, lambda job: False).status == PAUSED
+    done, total = manager.job('wowf').step
+    assert 0 < done <= len(copied) + 1 < 100 and total == 203
+
+    job = run(managers(), lambda job: job.status == DONE)
+    settings = job.result['settings']
+    # What the closed runs copied counts too. Only the file made here was kept.
+    assert (settings['copied'], settings['kept'], settings['failed']) == (202, 1, 0)
+    assert job.step is None and len(copied) == 202
+    assert (game / 'WTF/Config.wtf').read_bytes() == b'SET gxWindow "1"\n'
+    assert (game / 'WTF/Account/ME/bindings-cache.wtf').read_bytes() == b'made here'
+    assert {p.name: p.read_bytes() for p in (game / 'INTERFACE/AddOns/Bag').iterdir()} == \
+        {p.name: p.read_bytes() for p in addon.iterdir()}
 
 
 def test_an_import_keeps_its_source_through_a_restart_and_a_retry(managers, tmp_path):

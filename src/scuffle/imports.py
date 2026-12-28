@@ -11,7 +11,9 @@ folders, so a huge or slow drive cannot keep it busy.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import filecmp
 import os
 from pathlib import Path
 import re
@@ -20,8 +22,9 @@ import tempfile
 import time
 from typing import Callable, Iterator
 
-from . import catalog
+from . import catalog, system
 from .auth import protobuf
+from .library import Cancelled
 from .ngdp.formats import FormatError, parse_psv
 from .settings import REGIONS
 
@@ -34,6 +37,7 @@ KNOWN_FOLDERS = {
 }
 GAME_EXECUTABLE = re.compile(r'wow[a-z0-9-]*\.exe', re.IGNORECASE)
 SETTINGS_FOLDERS = ('WTF', 'Interface')        # settings, keybinds, macros and addons
+COPIES = 8                   # settings files copied at a time, since each one waits for the drive
 
 SEARCH_SECONDS = 12
 SEARCH_FOLDERS = 20_000      # folders looked at in all
@@ -209,11 +213,12 @@ def client_region(source: Path, code: str) -> str | None:
 
 def _network_mounts() -> set[Path]:
     try:
-        text = Path('/proc/self/mounts').read_text()
+        text = os.fsdecode(Path('/proc/self/mounts').read_bytes())
     except OSError:
         return set()
     mounts = set()
-    for line in text.splitlines():
+    # A mount's name can hold any other byte that Python would end a line at.
+    for line in text.split('\n'):
         parts = line.split(' ')
         if len(parts) > 2 and parts[2] in NETWORK_FILESYSTEMS:
             mounts.add(Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), parts[1])))
@@ -304,7 +309,8 @@ def recorded(product_db: Path) -> list[Path]:
 
 def prefix_path(prefix: Path, windows: str) -> Path | None:
     """A Windows path inside a Wine prefix. C: is drive_c, other drives come from dosdevices."""
-    drive, rest = windows[0].lower(), windows[3:].replace('\\', '/')
+    # Left absolute by a doubled separator, the rest would replace the prefix when joined to it.
+    drive, rest = windows[0].lower(), windows[3:].replace('\\', '/').lstrip('/')
     if drive == 'c':
         return prefix / 'drive_c' / rest
     link = prefix / 'dosdevices' / f'{drive}:'
@@ -440,25 +446,64 @@ def _child(folder: Path, name: str) -> Path | None:
         return None
 
 
-def copy_settings(source_game: Path, target_game: Path, *, replaceable: dict[str, bytes] | None = None) -> dict:
+def copy_settings(source_game: Path, target_game: Path, *, replaceable: dict[str, bytes] | None = None,
+                  progress: Callable[[int, int], None] = lambda done, total: None,
+                  cancelled: Callable[[], bool] = lambda: False) -> dict:
     """Copy WTF and Interface from a client folder into a new one. The source is only read.
 
     A file the target already has is kept, except one in replaceable, by its lower-case path,
     whose content is still exactly what Scuffle wrote, such as its default Config.wtf.
+    One with the source's content counts as copied, since a run that was stopped left it.
     Links are neither followed nor copied, so nothing outside the source is read and
     nothing in the target can point back into it.
+
+    cancelled is asked between files and stops the copy with Cancelled. Another run copies the rest.
     """
     replaceable = {k.lower(): v for k, v in (replaceable or {}).items()}
     if overlaps(source_game, target_game):
         raise NotImportable('The settings would be copied into the folder they come from.')
     target_game = Path(target_game)
-    root = target_game.resolve()
     result = {'copied': 0, 'kept': 0, 'skipped': 0, 'failed': 0, 'error': ''}
+
+    def check() -> None:
+        if cancelled():
+            raise Cancelled('Paused')
+
+    def attempt(step: Callable, *args) -> tuple[str | None, str]:
+        check()
+        try:
+            return step(*args), ''
+        except OSError as error:
+            return 'failed', str(error)
+    files = _settings_files(source_game, target_game, result, check)
+    changed = set()
+    with ThreadPoolExecutor(COPIES) as pool:
+        copies = pool.map(lambda key: attempt(_copy_one, *files[key], replaceable.get(key)), files)
+        for done, ((_, destination), (outcome, error)) in enumerate(zip(files.values(), copies), 1):
+            result[outcome] += 1
+            result['error'] = result['error'] or error
+            if outcome == 'copied':
+                changed.add(destination)
+            progress(done, len(files))
+        # The settings are copied once, so the new names have to outlast a power loss too.
+        changed |= {parent for folder in changed for parent in folder.parents if parent.is_relative_to(target_game)}
+        for _, error in pool.map(lambda folder: attempt(system.sync_directory, folder), changed):
+            result['error'] = result['error'] or error
+    return result
+
+
+def _settings_files(source_game: Path, target_game: Path, result: dict,
+                    check: Callable[[], None]) -> dict[str, tuple[Path, Path]]:
+    """Each file to copy and its target folder, which is made here, by the file's lower-case path.
+    What is left out is counted in result."""
+    root = target_game.resolve()
+    found = {}
     for name in SETTINGS_FOLDERS:
         top = _child(source_game, name)
         if top is None or top.is_symlink() or _junction_path(top) or not top.is_dir():
             continue
         for current, folders, files in os.walk(top, followlinks=False):
+            check()
             current = Path(current)
             relative = Path(name) / current.relative_to(top)
             try:
@@ -475,23 +520,27 @@ def copy_settings(source_game: Path, target_game: Path, *, replaceable: dict[str
                     folders.remove(folder)
                     result['skipped'] += 1
             for file in files:
-                try:
-                    outcome = _copy_one(current / file, destination, (relative / file).as_posix().lower(),
-                                        replaceable)
-                except OSError as error:
-                    outcome, result['error'] = 'failed', result['error'] or str(error)
-                result[outcome] += 1
-    return result
+                key = (relative / file).as_posix().lower()
+                if (current / file).is_symlink() or not (current / file).is_file():
+                    result['skipped'] += 1
+                elif key in found:
+                    result['kept'] += 1     # the same name in another case. The first one is copied
+                else:
+                    found[key] = current / file, destination
+    return found
 
 
-def _copy_one(origin: Path, destination: Path, key: str, replaceable: dict[str, bytes]) -> str:
+def _copy_one(origin: Path, destination: Path, expected: bytes | None) -> str:
+    """Copy a file into a folder. One already there is replaced only while its content is expected."""
     if origin.is_symlink() or not origin.is_file():
-        return 'skipped'
+        return 'skipped'        # it took the file's place since the files were listed
     existing = _child(destination, origin.name)
     if existing is not None:
-        expected = replaceable.get(key)
-        if expected is None or existing.is_symlink() or not existing.is_file() or \
-                _read_small(existing, len(expected) + 1) != expected:
+        if existing.is_symlink() or not existing.is_file():
+            return 'kept'
+        if filecmp.cmp(origin, existing, shallow=False):
+            return 'copied'
+        if expected is None or _read_small(existing, len(expected) + 1) != expected:
             return 'kept'
     _copy_file(origin, existing or destination / origin.name)
     return 'copied'
@@ -514,12 +563,15 @@ def _target_folder(target_game: Path, relative: Path) -> Path | None:
 
 
 def _copy_file(origin: Path, destination: Path) -> None:
-    """Through a temporary file, so a crash never leaves half a file that later counts as the user's."""
+    """Through a synced temporary file, so neither a crash nor a power loss leaves an empty or
+    half a file that later counts as the user's."""
     fd, temporary = tempfile.mkstemp(prefix='.scuffle-copy-', dir=destination.parent)
     try:
         with os.fdopen(fd, 'wb') as target, open(origin, 'rb') as source:
             while block := source.read(1 << 20):
                 target.write(block)
+            target.flush()
+            os.fsync(target.fileno())
         os.replace(temporary, destination)
     finally:
         Path(temporary).unlink(missing_ok=True)

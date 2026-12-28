@@ -517,7 +517,7 @@ def import_states(window, shot, application) -> None:
         window.downloads._current = job
         window.client_list.select('wow_classic_era')
         shot('30i-importing')
-        job.stage, job.total_bytes = 'copying_settings', 0
+        job.stage, job.total_bytes, job.step = 'copying_settings', 0, (1_830, 12_407)
         shot('30j-copying-settings')
         window.downloads.jobs.clear()
         window.downloads._current = None

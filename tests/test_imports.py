@@ -1,6 +1,8 @@
 """Finding installations to import and copying their settings, with folders made in a temporary home."""
+import errno
 import os
 from pathlib import Path
+import stat
 import sys
 
 import pytest
@@ -115,6 +117,27 @@ def test_search_finds_prefixes_steam_and_drives_and_leaves_the_scuffle_folder_ou
     }
 
 
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Mounts are read on Linux only')
+@pytest.mark.parametrize('name', [b'caf\xe9', 'a\x85b'.encode(), b'a\rb', b'two words'])
+def test_search_skips_a_network_mount_whatever_its_name(tmp_path, monkeypatch, name):
+    share = tmp_path / 'mnt' / os.fsdecode(name)
+    battle_net(share / 'World of Warcraft', {'_retail_': 'wow'})
+    local = battle_net(tmp_path / 'mnt/disk/World of Warcraft', {'_retail_': 'wow'})
+    table = tmp_path / 'mounts'
+    table.write_bytes(b'proc /proc proc rw 0 0\nhost:/games ' + os.fsencode(share).replace(b' ', b'\\040')
+                      + b' nfs4 rw 0 0\n')
+    monkeypatch.setattr(imports, 'Path', lambda path: table if path == '/proc/self/mounts' else Path(path))
+    assert [found.path for found in Search([Place(tmp_path / 'mnt', 'Mounted drive', 3)])] == [local]
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Wine prefixes are Linux only, and Windows has no d: file name')
+def test_a_recorded_path_with_a_doubled_backslash_stays_inside_its_drive(tmp_path):
+    (tmp_path / 'dosdevices').mkdir()
+    (tmp_path / 'dosdevices/d:').symlink_to('../games')
+    assert imports.prefix_path(tmp_path, r'C:\\Games\WoW') == tmp_path / 'drive_c/Games/WoW'
+    assert imports.prefix_path(tmp_path, r'D:\\Games\WoW') == tmp_path.resolve() / 'games/Games/WoW'
+
+
 def test_search_never_follows_links_and_ends_on_a_loop(tmp_path):
     drive = tmp_path / 'drive'
     (drive / 'a').mkdir(parents=True)
@@ -164,8 +187,91 @@ def test_copying_settings_keeps_the_targets_files_and_never_writes_the_source(tm
     assert (result['copied'], result['kept'], result['skipped']) == (3, 1, 2)
     # Running it again changes nothing: an edited Config.wtf is the user's now.
     (target / 'WTF/Config.wtf').write_bytes(b'edited')
-    assert imports.copy_settings(source, target, replaceable={'WTF/Config.wtf': default})['copied'] == 0
+    result = imports.copy_settings(source, target, replaceable={'WTF/Config.wtf': default})
+    # The two files with the source's content are what the first run copied, so they still count.
+    assert (result['copied'], result['kept'], result['skipped']) == (2, 2, 2)
     assert (target / 'WTF/Config.wtf').read_bytes() == b'edited'
+
+
+def test_copied_settings_are_on_the_drive_before_they_count(tmp_path, monkeypatch):
+    source, target = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_'
+    for name in ('WTF/Config.wtf', 'WTF/Account/ME/macros-cache.txt', 'Interface/AddOns/Bag/Bag.toc'):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_bytes(b'the user\'s')
+    target.mkdir(parents=True)
+    # What a power loss leaves: a file's size and a folder's names as they were when last synced.
+    synced = {}
+    sync, replace = os.fsync, os.replace
+    def note_sync(fd):
+        sync(fd)
+        info = os.fstat(fd)
+        synced[info.st_ino] = set(os.listdir(fd)) if stat.S_ISDIR(info.st_mode) else info.st_size
+    def checked_replace(old, new):
+        assert synced.get(os.stat(old).st_ino) == os.stat(old).st_size, f'{new} could be left empty'
+        replace(old, new)
+    monkeypatch.setattr(os, 'fsync', note_sync)
+    monkeypatch.setattr(os, 'replace', checked_replace)
+    # Again, as after a run that was killed once every file was in place but no folder was synced.
+    for _ in range(2):
+        synced.clear()
+        assert imports.copy_settings(source, target)['copied'] == 3
+        if sys.platform != 'win32':         # which has no folder to sync
+            for path in target.rglob('*'):
+                assert path.name in synced.get(path.parent.stat().st_ino, ()), f'{path} could be missing'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no folder to sync')
+def test_a_folder_that_cannot_be_synced_is_reported_beside_what_was_copied(tmp_path, monkeypatch):
+    source, target = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_'
+    (source / 'WTF').mkdir(parents=True)
+    (source / 'WTF/Config.wtf').write_bytes(b'the user\'s')
+    target.mkdir(parents=True)
+    sync = os.fsync
+    def refuse_folders(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EIO, 'Input/output error')
+        sync(fd)
+    monkeypatch.setattr(os, 'fsync', refuse_folders)
+    result = imports.copy_settings(source, target)
+    assert (result['copied'], result['failed']) == (1, 0) and 'Input/output error' in result['error']
+
+
+def test_of_two_files_whose_names_differ_only_in_case_one_is_copied(tmp_path):
+    source, target = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_'
+    (source / 'WTF').mkdir(parents=True)
+    for index in range(50):
+        (source / f'WTF/file{index}').write_bytes(b'lower')
+        (source / f'WTF/FILE{index}').write_bytes(b'upper')
+    if len(os.listdir(source / 'WTF')) == 50:
+        pytest.skip('This disk ignores case')
+    # A link is not copied, so it never stands in for the file of that name.
+    (source / 'Interface').mkdir()
+    for index in range(50):
+        (source / f'Interface/file{index}').symlink_to(source / f'WTF/file{index}')
+        (source / f'Interface/FILE{index}').write_bytes(b'upper')
+    target.mkdir(parents=True)
+    result = imports.copy_settings(source, target)
+    assert (result['copied'], result['kept'], result['skipped']) == (100, 50, 50)
+    assert len(os.listdir(target / 'WTF')) == len(os.listdir(target / 'Interface')) == 50
+
+
+def test_a_link_that_takes_a_files_place_during_the_copy_is_not_followed(tmp_path):
+    source, target, private = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_', tmp_path / 'private'
+    settings = source / 'WTF/Config.wtf'
+    settings.parent.mkdir(parents=True)
+    target.mkdir(parents=True)
+    settings.write_bytes(b'user')
+    private.write_bytes(b'not part of the installation')
+    asked = []
+    def swap():
+        asked.append(True)
+        if len(asked) == 2:         # the first time is for the folder, this one for the file
+            settings.unlink()
+            settings.symlink_to(private)
+        return False
+    result = imports.copy_settings(source, target, cancelled=swap)
+    assert settings.is_symlink() and (result['copied'], result['skipped']) == (0, 1)
+    assert not os.listdir(target / 'WTF')
 
 
 def test_copying_settings_never_writes_through_a_link_in_the_target(tmp_path):

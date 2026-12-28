@@ -772,7 +772,8 @@ class CDNClient:
                 info = os.fstat(original.fileno())
                 if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= 512 * 1024 * 1024:
                     raise IntegrityError("Index seed must be a bounded regular file")
-                cache_fd = os.open(self.cache, flags | os.O_DIRECTORY)
+                # The cache itself may be a link, such as to another drive.
+                cache_fd = os.open(self.cache, os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY)
                 try:
                     try:
                         os.mkdir("indexes", dir_fd=cache_fd)
@@ -826,7 +827,7 @@ class CDNClient:
         if not 1 <= size <= 512 * 1024 * 1024:
             raise IntegrityError("Index seed must be a bounded regular file")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.parent.is_symlink() or self.cache.is_symlink():
+        if destination.parent.is_symlink():
             raise OSError("The index cache must not be a symbolic link")
         temporary = destination.with_name(f".{key}.{secrets.token_hex(12)}.part")
         try:
