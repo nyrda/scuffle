@@ -68,14 +68,17 @@ def passing(error: Exception) -> bool:
     return isinstance(error, (OSError, http.client.HTTPException))
 
 
-def probe(code: str, region: str, cache: Path, *, factory: Callable = CDNClient) -> dict:
+def probe(code: str, region: str, *, factory: Callable = CDNClient) -> dict:
     """Read a product's metadata as an install would. Anything that needs a key fails.
 
     A network failure gives no verdict, only 'retry', so the product is checked again.
+    Each check has a cache of its own. Products share install manifests, and several checks and
+    the download queue run at once, which would write the same unfinished file in a shared cache.
     """
     from .library import managed_path
     try:
-        with factory(cache, region, code, retries=1, timeout=20) as client:
+        with tempfile.TemporaryDirectory() as directory, \
+                factory(Path(directory) / 'cache', region, code, retries=1, timeout=20) as client:
             version, _ = client.discover()
             product = json.loads(client.get_product_config(version['ProductConfig']).read_bytes())
             config = product.get('all', {}).get('config', {})
@@ -88,12 +91,11 @@ def probe(code: str, region: str, cache: Path, *, factory: Callable = CDNClient)
             build = read_config(client.get_config(version['BuildConfig']).read_bytes())
             ckey, ekey = (bytes.fromhex(x) for x in build['install'][:2])
             decoded, encoded = map(int, build['install-size'][:2])
-            with tempfile.TemporaryDirectory() as directory:
-                manifest = Path(directory) / 'install'
-                decode_blte(client.get_object(ekey, encoded), manifest, ekey, ckey, decoded)
-                tags = {'Windows', 'x86_64', region.upper(), 'enUS' if 'enUS' in locales else locales[0]}
-                if not any(GAME.fullmatch(entry.path) for entry in read_install(manifest, tags)):
-                    raise ValueError('no game executable')
+            manifest = Path(directory) / 'install'
+            decode_blte(client.get_object(ekey, encoded), manifest, ekey, ckey, decoded)
+            tags = {'Windows', 'x86_64', region.upper(), 'enUS' if 'enUS' in locales else locales[0]}
+            if not any(GAME.fullmatch(entry.path) for entry in read_install(manifest, tags)):
+                raise ValueError('no game executable')
     except Exception as error:      # beyond the network, every failure means the same: not offered
         reason = f'{type(error).__name__}: {error}'[:200]
         return {'retry': True, 'reason': reason} if passing(error) else {'public': False, 'reason': reason}
@@ -131,7 +133,7 @@ def refresh(region: str, cache: Path, previous: dict | None = None, *, get: Call
                 row.update({k: seen[k] for k in ('public', 'locales', 'reason') if k in seen})
             else:
                 unknown.append(code)
-        for code, result in zip(unknown, pool.map(lambda code: check(code, region, cache), unknown)):
+        for code, result in zip(unknown, pool.map(lambda code: check(code, region), unknown)):
             if result.get('retry'):
                 # Until it answers, the last verdict stands, so a public product does not drop out.
                 seen = earlier.get(code, {})

@@ -285,6 +285,23 @@ class CDNTests(unittest.TestCase):
             self.assertEqual(len(seen), 3 * count)      # nobody had to ask again
         self.assertEqual([path.name for path in (self.cache / "configs").iterdir()], [key])
 
+    def test_a_file_windows_does_not_let_go_counts_as_written_only_with_the_same_content(self):
+        client, path = self.client("http://localhost"), self.cache / "configs" / "file"
+        path.parent.mkdir()
+        with mock.patch("scuffle.ngdp.cdn.os.replace", side_effect=PermissionError("in use")):
+            for before, kept in ((b"new", True), (b"old", False), (None, False)):
+                path.unlink(missing_ok=True)
+                if before is not None:
+                    path.write_bytes(before)
+                with self.subTest(before=before):
+                    if kept:
+                        client._atomic(path, b"new")
+                    else:
+                        with self.assertRaises(PermissionError):
+                            client._atomic(path, b"new")
+                    self.assertEqual([p.read_bytes() for p in path.parent.iterdir()],
+                                     [] if before is None else [before])
+
     def test_exact_ranges_and_ignored_huge_response(self):
         archive = "12" * 16
         path = f"/tpr/wow/data/12/12/{archive}"

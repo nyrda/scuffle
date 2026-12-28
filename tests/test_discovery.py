@@ -1,10 +1,15 @@
 """Check client discovery from captured version service answers. No test reaches the network."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 from pathlib import Path
+import threading
 
 import pytest
 
 from scuffle import catalog, discovery
+from scuffle.ngdp.cdn import CDNClient
+from test_cdn import server
 
 FIXTURES = Path(__file__).parent / 'fixtures'
 INSTALL_EKEY = bytes.fromhex('69ab17d415ecc051c5eafd9c91f97ae1')
@@ -55,7 +60,7 @@ def test_only_products_without_an_entry_are_probed_and_a_known_build_is_not_prob
     get, _ = service(answers)
     probed = []
 
-    def check(code, region, cache):
+    def check(code, region):
         probed.append(code)
         return {'public': code == 'wowe1', 'locales': ['enUS']}
 
@@ -128,7 +133,7 @@ BUILD = (f'# Build Configuration\n\ninstall = {INSTALL_CKEY.hex()} {INSTALL_EKEY
 
 
 def test_a_product_whose_install_manifest_decodes_without_keys_is_public(tmp_path):
-    result = discovery.probe('wowe1', 'us', tmp_path, factory=FakeCDN(tmp_path, build_config=BUILD))
+    result = discovery.probe('wowe1', 'us', factory=FakeCDN(tmp_path, build_config=BUILD))
     assert result == {'public': True, 'locales': ['enUS', 'deDE']}
 
 
@@ -139,7 +144,53 @@ def test_a_product_whose_install_manifest_decodes_without_keys_is_public(tmp_pat
         'update_method': 'ngdp', 'shared_container_default_subfolder': '../outside', 'supported_locales': ['enUS']}}}),
 ])
 def test_a_product_that_cannot_be_read_like_an_install_is_not_offered(tmp_path, cdn):
-    assert discovery.probe('wowv2', 'us', tmp_path, factory=cdn(tmp_path))['public'] is False
+    assert discovery.probe('wowv2', 'us', factory=cdn(tmp_path))['public'] is False
+
+
+def test_products_and_a_download_that_share_an_install_manifest_do_not_disturb_each_other(tmp_path, monkeypatch):
+    codes, blob = ['wowe1', 'wowv2', 'wowq'], (FIXTURES / 'install.blte').read_bytes()
+    product = json.dumps(FakeCDN(tmp_path).product).encode()
+    routes, together = {}, threading.Barrier(len(codes) + 1)
+
+    def publish(kind, data):
+        key = hashlib.md5(data).hexdigest()
+        routes[f'/{kind}/{key[:2]}/{key[2:4]}/{key}'] = data
+        return key
+    build_key, product_key = publish('tpr/wow/config', BUILD), publish('tpr/configs/data', product)
+
+    def manifest(handler):          # nobody gets the end before everybody has begun
+        handler.send_response(200)
+        handler.send_header('Content-Length', str(len(blob)))
+        handler.end_headers()
+        handler.wfile.write(blob[:1000])
+        handler.wfile.flush()
+        try:
+            together.wait(5)
+        except threading.BrokenBarrierError:
+            pass
+        handler.wfile.write(blob[1000:])
+    key = INSTALL_EKEY.hex()
+    routes[f'/tpr/wow/data/{key[:2]}/{key[2:4]}/{key}'] = manifest
+    with server(routes) as (root, seen):
+        for code in codes:
+            routes[f'/{code}/versions'] = (
+                'Region!STRING:0|BuildConfig!HEX:16|CDNConfig!HEX:16|ProductConfig!HEX:16\n'
+                f'us|{build_key}|{build_key}|{product_key}\n').encode()
+            routes[f'/{code}/cdns'] = ('Name!STRING:0|Path!STRING:0|Servers!STRING:0|ConfigPath!STRING:0\n'
+                                       f'us|tpr/wow|{root}/|tpr/configs/data\n').encode()
+
+        def factory(cache, region, code, **options):
+            return CDNClient(cache, region, code, allow_http=True, metadata_base=f'{root}/{code}', **options)
+        monkeypatch.setattr(discovery, 'parse_summary', lambda data: codes)
+        monkeypatch.setattr(discovery, 'parse_versions', lambda data, region: {'version': '1', 'build_config': build_key})
+        monkeypatch.setattr(discovery.battlenet, 'update', lambda *a, **k: None)
+        monkeypatch.setitem(discovery.probe.__kwdefaults__, 'factory', factory)
+        with factory(tmp_path, 'us', 'wowe1', retries=1) as queue, ThreadPoolExecutor(1) as pool:
+            queue.discover()
+            download = pool.submit(queue.get_object, INSTALL_EKEY, len(blob))
+            result = discovery.refresh('us', tmp_path, get=lambda url: b'')
+            assert download.result().read_bytes() == blob
+    assert {code: row.get('public') for code, row in result['products'].items()} == dict.fromkeys(codes, True)
 
 
 def test_the_cache_is_used_only_for_its_region_and_while_fresh(tmp_path):
@@ -199,15 +250,15 @@ def test_a_network_failure_is_no_verdict_and_the_product_is_checked_again(tmp_pa
         def discover(self):
             raise TimeoutError('timed out')
 
-    def unreachable(code, region, cache):
-        return discovery.probe(code, region, cache, factory=Unreachable(tmp_path))
+    def unreachable(code, region):
+        return discovery.probe(code, region, factory=Unreachable(tmp_path))
     first = discovery.refresh('us', tmp_path, get=get, check=unreachable)
     assert first['products']['wowe1'].get('retry') is True and 'public' not in first['products']['wowe1']
     catalog.apply(first['products'])
     assert 'wowe1' not in [c.code for c in catalog.clients()]
     probed = []
 
-    def answers_now(code, region, cache):
+    def answers_now(code, region):
         probed.append(code)
         return {'public': True, 'locales': ['enUS']}
     second = discovery.refresh('us', tmp_path, first, get=get, check=answers_now)
