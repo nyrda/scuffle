@@ -9,6 +9,7 @@ import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sqlite3
 import struct
@@ -1267,6 +1268,210 @@ def test_uninstall_never_crosses_into_another_file_system(uninstall_pair, monkey
     assert not library.uninstall_record.exists()
 
 
+@pytest.fixture
+def interrupted_uninstall(uninstall_pair, monkeypatch):
+    """Forever's uninstall, stopped when the game folder is in the trash with the settings still in it."""
+    import scuffle.library as module
+    library, _, _ = uninstall_pair
+    rename = module.os.rename
+    def crash(source, destination):
+        if Path(source).name == 'WTF':
+            raise OSError('simulated crash')
+        rename(source, destination)
+    with monkeypatch.context() as patch:
+        patch.setattr(module.os, 'rename', crash)
+        with library.locked(), pytest.raises(OSError, match='simulated crash'):
+            library.uninstall('wowf')
+    trash, = library.root.glob('.scuffle-trash-*')
+    assert (trash / 'WTF/Config.wtf').is_file()
+    return library, trash
+
+
+@pytest.mark.parametrize('name', ['uninstall.json', 'move.json'])
+def test_uninstall_trash_stays_while_a_record_cannot_be_looked_at(interrupted_uninstall, unreadable, name):
+    library, trash = interrupted_uninstall
+    settings = (trash / 'WTF/Config.wtf').read_bytes()
+    with unreadable(library.state_dir / name), pytest.raises(OSError, match='Input/output'):
+        with library.locked():
+            pass
+    assert (trash / 'WTF/Config.wtf').read_bytes() == settings
+    with library.locked():
+        pass
+    backup, = library.root.glob('Scuffle-backup-wowf-*')
+    assert (backup / 'WTF/Config.wtf').read_bytes() == settings and not trash.exists()
+
+
+def test_uninstall_refuses_a_game_folder_that_cannot_be_looked_at(uninstall_pair, unreadable):
+    library, _, _ = uninstall_pair
+    with library.locked():
+        with unreadable(library.root / '_forever_'), pytest.raises(OSError, match='Input/output'):
+            library.uninstall('wowf')
+    # Not half done, which would leave the folder behind without a client.
+    assert library.state('wowf') and not library.uninstall_record.exists()
+
+
+def test_cleanup_stops_at_a_client_that_cannot_be_looked_at(uninstall_pair, unreadable):
+    library, _, retail = uninstall_pair
+    with library.locked():
+        with unreadable(library.client_dir('wow')), pytest.raises(OSError, match='Input/output'):
+            library.cleanup(threshold=0.0)
+    with CascStore(library.root) as store:
+        assert store.has(retail.changed.ekey)
+
+
+def test_a_folder_that_is_no_client_and_cannot_be_looked_at_stops_only_the_cleanup(uninstall_pair, unreadable):
+    library, _, _ = uninstall_pair
+    stray = library.clients_dir / 'lost'
+    stray.mkdir()
+    with library.locked(), unreadable(stray):
+        assert library.installed() == ['wow', 'wowf']
+        assert not library.settle_build_info()
+        with pytest.raises(OSError, match='Input/output'):
+            library.cleanup()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows needs a privilege to create links')
+def test_a_client_state_that_is_a_broken_link_is_not_installed_and_stops_the_cleanup(uninstall_pair):
+    library, _, _ = uninstall_pair
+    state = library.client_dir('wow') / 'state.json'
+    state.unlink()
+    state.symlink_to(library.root / 'nowhere')
+    with library.locked():
+        assert library.settle_build_info()
+        assert library.installed() == ['wowf']
+        with pytest.raises(UpdateError, match='missing its install plan'):
+            library.cleanup()
+    assert [row['Product'] for row in parse_psv((library.root / '.build.info').read_bytes())] == ['wowf']
+
+
+@pytest.mark.skipif(sys.platform == 'win32' or os.geteuid() == 0, reason='Needs folders this user cannot read')
+def test_a_linked_client_state_that_cannot_be_looked_at_is_no_missing_client(uninstall_pair, tmp_path):
+    library, _, _ = uninstall_pair
+    state, elsewhere = library.client_dir('wow') / 'state.json', tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    state.rename(elsewhere / 'state.json')
+    state.symlink_to(elsewhere / 'state.json')
+    assert library.installed() == ['wow', 'wowf']
+    elsewhere.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            library.installed()
+    finally:
+        elsewhere.chmod(0o700)
+
+
+def test_preferences_that_cannot_be_looked_at_are_not_replaced(tmp_path, unreadable):
+    root = tmp_path / 'install'
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / 'first'))
+    preferences = root / '_forever_/WTF/Config.wtf'
+    preferences.write_bytes(b'the choices of the user')
+    update = SyntheticBuild('0.0.1.2', changed=b'version two')
+    with unreadable(preferences), pytest.raises(OSError, match='Input/output'):
+        run_build(root, FixtureCDN(update, tmp_path / 'second'))
+    assert preferences.read_bytes() == b'the choices of the user'
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Only Linux has this mount table')
+def test_uninstall_sees_mounts_below_folders_with_any_name(monkeypatch):
+    import os
+    from scuffle.library import mount_points
+    names = [f'/games{odd}library/_forever_/Screenshots' for odd in '\r\x0b\x0c\x1c\x85\u2028'] + ['/m\udcff', '/a b\n']
+    table = b''.join(b'36 35 98:0 / %s rw - ext4 /dev/sda1 rw\n' % os.fsencode(name).replace(b' ', rb'\040').replace(b'\n', rb'\012')
+                     for name in names)
+    read = Path.read_bytes
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: table if str(path) == '/proc/self/mountinfo' else read(path))
+    assert mount_points() == [Path(name) for name in names]
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows deletes a file by its own attributes, not its folder\'s')
+def test_uninstall_deletes_a_link_in_a_read_only_folder_and_leaves_its_target_alone(tmp_path):
+    from scuffle.library import remove_tree
+    outside = tmp_path / 'outside'
+    outside.write_bytes(b'not ours')
+    outside.chmod(0o400)
+    folder = tmp_path / 'trash/read-only'
+    folder.mkdir(parents=True)
+    (folder / 'link').symlink_to(outside)
+    folder.chmod(0o500)
+    assert remove_tree(tmp_path / 'trash') and not (tmp_path / 'trash').exists()
+    assert outside.stat().st_mode & 0o777 == 0o400
+
+
+def test_uninstall_syncs_both_folders_of_the_client_state_it_moves(uninstall_pair, monkeypatch):
+    import scuffle.library as module
+    library, _, _ = uninstall_pair
+    calls = []
+    rename, sync = module.os.rename, module.system.sync_directory
+    monkeypatch.setattr(module.os, 'rename', lambda a, b: (calls.append(Path(b).name), rename(a, b)))
+    monkeypatch.setattr(module.system, 'sync_directory', lambda path: (calls.append(Path(path).name), sync(path)))
+    with library.locked():
+        library.uninstall('wowf')
+    after = calls[calls.index('.scuffle-client') + 1:]
+    assert after[0].startswith('.scuffle-trash-') and after[1] == 'clients'
+
+
+def test_uninstall_syncs_what_an_attempt_that_stopped_had_moved(uninstall_pair, monkeypatch):
+    import scuffle.library as module
+    library, _, _ = uninstall_pair
+    rename, sync, synced = module.os.rename, module.system.sync_directory, []
+    def stop(source, target):
+        rename(source, target)
+        if Path(target).name == '.scuffle-client':
+            raise OSError('simulated crash')        # everything is moved, and the last move not yet synced
+    with monkeypatch.context() as patch, library.locked(), pytest.raises(OSError, match='simulated crash'):
+        patch.setattr(module.os, 'rename', stop)
+        library.uninstall('wowf')
+    monkeypatch.setattr(module.system, 'sync_directory',
+                        lambda path: (library.uninstall_record.exists() and synced.append(Path(path)), sync(path)))
+    trash, = library.root.glob('.scuffle-trash-*')
+    backup, = library.root.glob('Scuffle-backup-*')
+    with library.locked():
+        pass
+    assert {backup, trash, library.clients_dir, library.root} <= set(synced)
+
+
+@pytest.mark.parametrize('flavor', [False, True])
+def test_uninstall_recovery_leaves_a_folder_made_in_the_old_place_since(interrupted_uninstall, flavor):
+    library, trash = interrupted_uninstall
+    addon = library.root / '_forever_/Interface/AddOns/New/new.lua'
+    addon.parent.mkdir(parents=True)
+    addon.write_bytes(b'from an addon manager')
+    if flavor:
+        (library.root / '_forever_/.flavor.info').write_bytes((trash / '.flavor.info').read_bytes())
+    with library.locked():
+        pass
+    assert addon.read_bytes() == b'from an addon manager'
+    assert not trash.exists() and not library.uninstall_record.exists() and library.installed() == ['wow']
+
+
+@pytest.mark.parametrize('made', ['folder', 'folder with a folder for its mark', 'file'])
+def test_uninstall_names_a_folder_that_is_not_the_clients_and_goes_on_without_it(uninstall_pair, monkeypatch, made):
+    import scuffle.library as module
+    library, _, _ = uninstall_pair
+    def crash(*args):
+        raise OSError('simulated crash')
+    with monkeypatch.context() as patch:
+        patch.setattr(module.os, 'rename', crash)
+        with library.locked(), pytest.raises(OSError, match='simulated crash'):
+            library.uninstall('wowf')
+    game = library.root / '_forever_'
+    if made == 'file':
+        game.rename(library.root.parent / 'the game')
+        game.write_bytes(b'theirs')
+    else:
+        (game / '.flavor.info').unlink()
+    if made == 'folder with a folder for its mark':
+        (game / '.flavor.info').mkdir()
+    with pytest.raises(UpdateError, match='_forever_ does not belong to Forever. Move that folder out'):
+        with library.locked():
+            pass
+    assert game.read_bytes() == b'theirs' if made == 'file' else (game / 'Wow.exe').is_file()
+    game.rename(library.root.parent / 'moved away')
+    with library.locked():
+        pass
+    assert library.installed() == ['wow'] and not library.uninstall_record.exists()
+
+
 def test_cleanup_keeps_content_of_a_client_that_is_still_being_installed(uninstall_pair):
     library, _, _ = uninstall_pair
     planning = library.client_dir('wowt')
@@ -1346,12 +1551,12 @@ def test_without_linux_mount_information_nothing_is_deleted(uninstall_pair, monk
     import scuffle.library as module
     library, _, _ = uninstall_pair
     monkeypatch.setattr(module.sys, 'platform', 'linux')
-    original = pathlib.Path.read_text
-    def read_text(self, *args, **kwargs):
+    original = pathlib.Path.read_bytes
+    def read_bytes(self):
         if str(self) == '/proc/self/mountinfo':
             raise PermissionError('hidden by a sandbox')
-        return original(self, *args, **kwargs)
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+        return original(self)
+    monkeypatch.setattr(pathlib.Path, 'read_bytes', read_bytes)
     with library.locked(), pytest.raises(UpdateError, match='mount information'):
         library.uninstall('wowf')
     assert library.state('wowf') and (library.root / '_forever_').is_dir()

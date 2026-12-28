@@ -470,7 +470,7 @@ class CascStore:
                         path = data_dir / f"data.{segment:03d}"
                         if path.is_symlink():
                             raise StoreError("segment repair refuses a symlinked data file")
-                        if not path.exists() or path.stat().st_size < durable:
+                        if not system.present(path) or path.stat().st_size < durable:
                             damaged.append((segment, path))
                     if damaged:
                         data_dir.mkdir(parents=True, exist_ok=True)
@@ -515,7 +515,8 @@ class CascStore:
             return self._appending[1]
         self._close_append()
         path = self._path(segment)
-        target = path.open("r+b" if path.exists() else "w+b")
+        # Never a mode that empties a file, should a segment that is there seem missing.
+        target = path.open("r+b" if system.present(path) else "x+b")
         self._appending = segment, target
         return target
 
@@ -642,9 +643,14 @@ class CascStore:
         The game can append native cache/header spans to these same files.
         Unknown or incomplete tails remain physically intact and unclaimed.
         The append boundary advances to EOF, or seals an oversized segment.
+
+        A cleanup forgets a segment first and deletes its file afterwards, and can
+        stop in between. Nothing in that file is taken on again, since the published
+        indexes name the copies in other segments. The next cleanup deletes it.
         """
         self._follow_game_moves()
         known = {row[0]: row[1] for row in self._db.execute("SELECT segment,durable_end FROM segments")}
+        newest = max(known, default=-1)
         for path in sorted(self.data_dir.iterdir()):
             match = _DATA_NAME.fullmatch(path.name)
             if not match:
@@ -654,6 +660,10 @@ class CascStore:
                 continue
             if path.is_symlink() or not path.is_file():
                 raise StoreError(f"invalid CASC data segment path: {path}")
+            # New segments only follow the newest, and a cleanup never deletes that one.
+            forgotten = segment not in known and segment < newest
+            if forgotten:
+                known[segment] = min(path.stat().st_size, SEGMENT_SIZE)
             offset = known.get(segment, 0)
             if path.stat().st_size < offset:
                 raise StoreError(f"durable CASC segment was truncated: {path}")
@@ -704,13 +714,19 @@ class CascStore:
             # Preserve unrecognized bytes and never append over them. A file
             # beyond the v7 addressable range is sealed at the segment limit.
             append_end = min(end, SEGMENT_SIZE)
-            self._db.execute("INSERT INTO segments VALUES(?,0,?) ON CONFLICT(segment) DO UPDATE SET tail_end=excluded.tail_end", (segment, append_end))
+            self._db.execute("INSERT INTO segments VALUES(?,?,?) ON CONFLICT(segment) DO UPDATE SET tail_end=excluded.tail_end",
+                             (segment, offset if forgotten else 0, append_end))
         for segment, durable in known.items():
-            if not self._path(segment).exists():
-                if durable:
+            if not system.present(self._path(segment)):
+                # Without an object in it nothing is lost: a cleanup deleted the file, and a power
+                # loss brought its row back. Earlier versions did not make the row's deletion durable.
+                if durable and self._db.execute("SELECT 1 FROM objects WHERE segment=? LIMIT 1", (segment,)).fetchone():
                     raise StoreError("a durable CASC segment is missing")
                 self._db.execute("DELETE FROM objects WHERE segment=?", (segment,))
                 self._db.execute("DELETE FROM segments WHERE segment=?", (segment,))
+                # Appends now start below the published end, when it lay in this segment.
+                end = self._db.execute("SELECT segment,tail_end FROM segments ORDER BY segment DESC LIMIT 1").fetchone() or (0, 0)
+                self._db.execute("UPDATE published SET segment=?,tail_end=? WHERE (segment,tail_end)>(?,?)", (*end, *end))
         self._db.commit()
 
     def has(self, ekey: bytes) -> bool:
@@ -875,6 +891,9 @@ class CascStore:
             self._db.commit()
             self._db.execute("PRAGMA wal_checkpoint(FULL)")
             system.sync_directory(self.state_dir)
+        except BaseException:
+            self._db.rollback()
+            raise
         finally:
             self._db.execute("PRAGMA synchronous=NORMAL")
 
@@ -959,7 +978,7 @@ class CascStore:
         shmem = self.data_dir / "shmem"
         if shmem.is_symlink():
             raise StoreError("shmem invalidation refuses a symlinked runtime map")
-        if shmem.exists():
+        if system.present(shmem):
             if not shmem.is_file():
                 raise StoreError("shmem runtime map is not a file")
             shmem.unlink()
@@ -1036,7 +1055,8 @@ class CascStore:
         this store did not write, such as game-written data, are never
         rewritten. Each move commits the new location in one step, and the
         public index is published before a segment file goes, so a crash never
-        loses an object another client needs.
+        loses an object another client needs. The catalogue forgets the segment
+        durably before that, since a row without its file reads as lost data.
         """
         progress = progress or (lambda event: None)
         cancelled = cancelled or (lambda: False)
@@ -1052,6 +1072,9 @@ class CascStore:
                     self._db.execute("DELETE FROM objects WHERE NOT EXISTS "
                                      "(SELECT 1 FROM live.keys k WHERE k.ekey=objects.ekey)")
                     self._db.commit()
+                except BaseException:
+                    self._db.rollback()
+                    raise
                 finally:
                     self._db.execute("PRAGMA synchronous=NORMAL")
                 segments = self._db.execute(
@@ -1090,8 +1113,15 @@ class CascStore:
             self.publish()
             with self._locked():
                 self._checkpoint()
-                self._db.execute("DELETE FROM segments WHERE segment=?", (segment,))
-                self._db.commit()
+                self._db.execute("PRAGMA synchronous=FULL")
+                try:
+                    self._db.execute("DELETE FROM segments WHERE segment=?", (segment,))
+                    self._db.commit()
+                except BaseException:
+                    self._db.rollback()
+                    raise
+                finally:
+                    self._db.execute("PRAGMA synchronous=NORMAL")
                 reclaimed += self._path(segment).stat().st_size
                 self._path(segment).unlink()
                 system.sync_directory(self.data_dir)
