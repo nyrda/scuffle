@@ -18,8 +18,10 @@ def recover(settings: Settings) -> tuple | None:
         result = move.recover(settings, delete=False)
     except (LibraryError, OSError, ValueError) as error:
         return (f'An interrupted move of the installation folder could not be settled. {error}', 'error')
-    if not result or result['recovered'] == 'nothing':
+    if not result:
         return None
+    if result['recovered'] == 'nothing':
+        return (move.kept_words(result['kept'], result['destination']), 'info') if result['kept'] else None
     if result['recovered'] == 'finished':
         return (f'The interrupted move of the installation folder was finished. It is now '
                 f'{result["destination"]}.', 'info')
@@ -112,22 +114,26 @@ class MoveFlow(Part):
     def finish(self, task: MoveTask):
         window = self.window
         result, leftover = task.result, task.result.get('leftover')
-        later = f' The old folder {leftover} could not be removed completely. Scuffle tries again on the next start.'
+        rest = f' {move.kept_words(result["kept"], task.destination)}' if result.get('kept') else ''
+        if leftover:
+            rest = f' The folder {leftover} could not be removed completely. Scuffle tries again on the next start.'
+        elif result.get('pending'):
+            rest = ' Another program holds a file open. Scuffle finishes the move on the next start.'
         if task.settle:
             if task.status == FAILED:
                 window.notify(f'An interrupted move of the installation folder could not be finished. {task.error}',
                               'error', client='')
-            elif leftover:
-                window.notify(later.strip(), 'info', client='')
+            elif rest:
+                window.notify(rest.strip(), 'info', client='')
             return
         if task.status == FAILED:
-            window.notify(f'The installation folder was not moved. {task.error}', 'error', client='')
+            window.notify(f'The installation folder was not moved.{rest} {task.error}', 'error', client='')
         elif result.get('cancelled'):
-            window.notify(f'The move was cancelled. The installation folder stays at {task.source}.', 'info', client='')
+            window.notify(f'The move was cancelled. The installation folder stays at {task.source}.{rest}', 'info',
+                          client='')
         elif result.get('moved'):
             window.settings_page.show_root(window.settings.root)
             window.open_library()
             window.measure_storage()
             window.updates.check()
-            window.notify(f'The installation folder is now {task.destination}.' + (later if leftover else ''),
-                          'info', client='')
+            window.notify(f'The installation folder is now {task.destination}.{rest}', 'info', client='')

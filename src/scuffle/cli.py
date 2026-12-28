@@ -134,7 +134,9 @@ def run(args):
     settings = Settings.load()
     if args.root is None:
         try:
-            move.recover(settings)      # an interrupted move decides which folder is the installation
+            settled = move.recover(settings)    # an interrupted move decides which folder is the installation
+            if settled and settled['kept']:
+                print(move.kept_words(settled['kept'], settled['destination']), file=sys.stderr, flush=True)
         except (LibraryError, OSError):
             pass                        # such as another Scuffle moving it. The library refuses changes meanwhile
     root = args.root or (Path(settings.root) if settings.root else None)

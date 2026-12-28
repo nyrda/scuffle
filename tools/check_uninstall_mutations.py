@@ -119,7 +119,7 @@ MUTATIONS = [
     ('split-the-mount-table-as-text', [test('library', 'sees_mounts_below_folders_with_any_name')], [
         replace(LIB, "in table.split(b'\\n')", 'in map(os.fsencode, os.fsdecode(table).splitlines())')]),
     ('change-what-a-link-points-to', [test('library', 'deletes_a_link_in_a_read_only_folder_and_leaves_its_target_alone')], [
-        replace(LIB, 'if not stat.S_ISLNK(mode):', 'if True:')]),
+        replace(LIB, 'mode = os.lstat(target).st_mode', 'mode = os.stat(target).st_mode')]),
     ('sync-one-side-of-a-rename', [test('library', 'syncs_both_folders_of_the_client_state_it_moves')], [
         replace(LIB, '            system.sync_directory(trash)\n            system.sync_directory(self.clients_dir)\n',
                 '            system.sync_directory(self.clients_dir)\n')]),
