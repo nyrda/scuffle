@@ -119,55 +119,82 @@ recovering at the same time.
 
 Recovery reads the journal. A move that switched is finished: the setting is
 saved, unless the user pointed it at a third folder since, and the source is
-deleted. That needs the copy to still be an installation. If it is gone and
-the phase is still `switched`, the source is whole and the move is undone.
-Once deleting began, nothing more is deleted and the error is shown. A setting
-that fails to save keeps its old value in memory too, so no later step takes
-the new folder as saved and deletes the source. Any other move is undone: the
-setting is saved again if the file already names the new folder, the partial
-copy is deleted, its own folder too when the move created it, and the source's
-marker is cleared. Recovery deletes only a folder that carries the journal's
-token, so a folder the user put there after a crash stays. It also removes the
-debris of a marker write that a crash cut short. A source with a running game,
-or with something that fails to delete, stays with its marker and journal for
-the next start.
+deleted. That needs the copy to still be an installation. While the phase is
+`switched`, the copy also carries its marker. An installation without it was
+made there after the crash. The source is whole in that phase, so the move is
+undone if the copy is gone or was replaced. If only the new folder is an
+installation, the move is finished instead. The same holds for a rename whose
+marker is gone, since the start of another account can clear it. Once deleting
+began and the new folder is gone, nothing more is deleted and the error is
+shown.
+
+A setting that fails to save keeps its old value in memory too, so no later
+step takes the new folder as saved and deletes the source. Any other move is
+undone: the setting is saved again if the file already names the new folder,
+the partial copy is deleted, its own folder too when the move created it, and
+the source's marker is cleared. Recovery deletes only a folder that carries the
+journal's token, so a folder the user put there after a crash stays. It also
+removes the debris of a marker write that a crash cut short. A source with a
+running game, or with something that fails to delete, stays with its marker and
+journal for the next start.
 
 The user, a game or an addon manager can use either folder while a copy runs
 and after a crash. So one rule decides in both folders what a deletion may
-take. A file or folder goes only when the folder that stays has that name too.
-A file must also have nothing to lose. Either the folder that stays holds its
-content, where a copy cut short counts as the start of its original, or it is
-an old version, which means that since the marker was written the other one
-changed and this one did not. When the times say neither, it stays. A copy
-keeps the size and time of its original, so content is seldom read. Two things
-go in any case: what the running move copied itself and nobody changed since,
-and the source's `Data`, since the game writes there and the user does not. A
-failed move can thus be tried again at once, while after a crash a copy whose
-original is gone stays, because it may be the only one.
+take. A file goes only if the folder that stays holds its content, or if this
+running move copied it and it is unchanged since. For that the move remembers
+the size and times of the original from before it was read, and those of the
+copy from after it was written. They only show whether a file was touched. No
+rule asks which of two files is newer, because a restored backup, an unpacked
+archive or another clock makes that answer wrong. A folder goes when it is
+empty and the folder that stays has it too, or when the running move made it.
 
-The deletion takes only what this check saw, as it saw it. Then it removes the
-folders from the deepest up, unless something is left in them. What arrives
-meanwhile stays, as does a folder that a link or a mount replaced. Whatever
-stays keeps its place, and the window names the folder. If it is the
-destination, the window also says that a new move needs it empty or another
-one. If both paths lead to one folder by then, through a link or a mount, that
-is the only copy and nothing is deleted. A folder that holds the other one is
-not deleted either and waits for a later start.
+After a crash that memory is gone and contents are compared. A file of the
+source must equal the one in the new folder. In an unfinished copy the
+beginning of the original is enough, since a crash cuts a file short. So a
+failed move can be tried again at once, while after a crash a copy whose
+original changed stays. An old version in the source stays too when the new
+folder changed since, because nothing tells it from a file of the user.
+
+`Data` is too large to compare. The source's `Data` goes whole, since the game
+writes there and the user does not, but only while the new folder has game
+data of its own and not a link to the old. A file that the folder that stays
+has only as a link never goes, since the link can lead to it. After a crash the unfinished copy's
+`Data` goes where the source has that name.
+
+Each file is checked right before it goes, and folders go from the deepest up.
+What arrives meanwhile stays. The deletion also looks again, for each folder
+and before Scuffle's own state goes, whether the folder that stays is still an
+installation of its own and whether a link or a mount now leads out of the
+folder being deleted. If not, or if one does, it stops and keeps the journal. Whatever fails after the
+switch, such as a file or a marker that a virus scanner holds open, waits for
+the next start in the same way, and the move counts as done.
+
+Whatever stays for good keeps its place, and the window names the folder. If
+it is the destination, the window also says that a new move needs it empty or
+another one. If both paths lead to one folder by then, through a link or a
+mount, that is the only copy and nothing is deleted. Nothing is deleted
+through a link at the folder's own place either, such as one to where the user
+moved it. A folder that holds the other one is not deleted and waits for a
+later start.
 
 A move is undone only while the source is there. If neither folder holds the
 whole installation, a drive is away, perhaps with its empty mount point left.
 The journal then waits, because the marker on that drive locks the
-installation. Once the setting names a third folder that is an installation,
-nothing waits any more. The journal and the markers go, and what is left of
-the two folders stays.
+installation. Once the setting names an installation without this move's
+marker, nothing waits any more. That is a third folder, or one the user made
+again at one of the two places. The journal and the markers go, and what is
+left of the two folders stays.
 
-A marker without a journal, left by earlier versions when a drive was away, is
-cleared at the start when the setting names its folder. The move of another
-account looks the same from here, since its journal is in that account's data
-folder. So the marker stays while the other folder it names carries the same
-token or may not be read. The source is marked again once the destination
-is, in case such a start cleared it in between. A missing folder does not keep
-the marker, since an installation left locked would then stay so.
+A marker without a journal is cleared at the start when the setting names its
+folder. Earlier versions left one when a drive was away, and the user can have
+deleted a damaged journal. The move of another account looks similar from here,
+since its journal is in that account's data folder. A marker therefore names
+its journal, and one that names this account's own is cleared. A marker of an
+earlier version names none. It stays while the other folder it names carries
+the same token or may not be read, since a marker is private to the account
+that wrote it. The source is marked again once the destination is, in case such a start
+cleared it in between. A missing folder does not keep the marker, since an
+installation left locked would then stay so.
 
 The window settles the setting and the markers before it opens the library,
 which takes no time. The worker then deletes the other folder as a settling

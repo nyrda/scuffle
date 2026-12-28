@@ -4,6 +4,7 @@ A second file system is simulated where it matters: the rename of the installati
 folder fails with EXDEV, as it does between drives, so the move copies instead.
 """
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -126,19 +127,18 @@ def test_a_copy_that_lost_bytes_on_the_new_drive_is_never_switched_to(installed,
     across_drives(monkeypatch, source)
     target = tmp_path / 'drive-b' / 'Games'
     target.parent.mkdir()
-    damaged = []
+    copied, fsync, damaged = target / '_retail_/Wow.exe', os.fsync, []
 
-    def flaky_drive(event):
-        # The new drive loses the end of a file it already took, as a failing disk can. Copying
-        # reports only now and then, so a fast copy may never report after this file.
-        copied = target / '_retail_/Wow.exe'
-        if event['stage'] == 'verifying' and not damaged:
-            times = copied.stat()
-            copied.write_bytes(copied.read_bytes()[:-1] + b'?')
-            os.utime(copied, ns=(times.st_atime_ns, times.st_mtime_ns))     # nobody wrote it, so its time stays
+    def flaky_drive(handle):
+        # The new drive loses the end of a file while it takes it, as a failing disk can.
+        if not damaged and copied.exists() and os.path.samestat(os.fstat(handle), copied.stat()):
+            os.lseek(handle, -1, os.SEEK_END)
+            os.write(handle, b'?')
             damaged.append(copied)
+        fsync(handle)
+    monkeypatch.setattr(move.os, 'fsync', flaky_drive)
     with pytest.raises(LibraryError, match='differs from the original'):
-        move.move(Library(source), target, settings, progress=flaky_drive)
+        move.move(Library(source), target, settings)
     assert damaged and not target.exists()
     assert tree(source) == before and Settings.load().root == str(source)
     assert not move.journal_path().exists()
@@ -510,8 +510,15 @@ def test_files_put_into_the_new_folder_stay_when_the_copy_is_undone(installed, t
     assert not move.journal_path().exists()
 
 
-@pytest.mark.parametrize('phase, clock', [('switched', 'right'), ('deleting', 'right'), ('switched', 'ahead')])
-def test_recovery_keeps_what_the_user_changed_in_the_old_folder(scratch, monkeypatch, phase, clock):
+def rewrite(path: Path, content: bytes) -> None:
+    """Change a file but keep its date, as an archive or a restored backup does."""
+    times = path.stat()
+    path.write_bytes(content)
+    os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+
+@pytest.mark.parametrize('phase', ['switched', 'deleting'])
+def test_recovery_keeps_what_the_user_changed_in_the_old_folder(scratch, monkeypatch, phase):
     """The game or an addon manager ran from the old folder after the crash."""
     old = 1_600_000_000
     before = scratch / 'downloads'      # made before the move, and moved in as whole folders after it
@@ -521,9 +528,6 @@ def test_recovery_keeps_what_the_user_changed_in_the_old_folder(scratch, monkeyp
         os.utime(before / name, (old, old))
     source, target, builds = crash_in_phase(scratch, monkeypatch, phase)
     game = source / '_forever_'
-    if clock == 'ahead':                # when the move began, and right again since
-        later = move.time.time() + 7200
-        os.utime(source / move.MARKER, (later, later))
     (game / 'Screenshots').mkdir()
     (game / 'Screenshots/new.jpg').write_text('a picture')
     shutil.rmtree(game / 'WTF')
@@ -534,9 +538,12 @@ def test_recovery_keeps_what_the_user_changed_in_the_old_folder(scratch, monkeyp
     (source / '.build.info').write_bytes(restored)      # a backup of the same size with its older date
     os.utime(source / '.build.info', (old, old))
     (target / '.build.info').write_bytes(b'updated since')
-    (game / 'Wow.exe').read_bytes()             # only read
+    changed, shortened = (game / 'Wow.exe').read_bytes()[::-1], (game / '.flavor.info').read_bytes()[:-3]
+    rewrite(game / 'Wow.exe', changed)          # as large and as old as the one in the new folder
+    rewrite(game / '.flavor.info', shortened)
     result = move.recover(Settings.load())
     assert tree(source) == {'.build.info': restored, '_forever_/Screenshots/new.jpg': b'a picture',
+                            '_forever_/Wow.exe': changed, '_forever_/.flavor.info': shortened,
                             '_forever_/WTF/Config.wtf': b'from elsewhere',
                             '_forever_/INTERFACE/Mod/mod.lua': b'from elsewhere'}
     assert (game / 'Empty').is_dir()
@@ -546,8 +553,8 @@ def test_recovery_keeps_what_the_user_changed_in_the_old_folder(scratch, monkeyp
         pass
 
 
-def test_an_old_folder_deleted_in_part_goes_although_the_new_one_was_used_since(installed, tmp_path, monkeypatch):
-    """Another program held one file open. The game then ran from the new folder until the next start."""
+def test_an_old_folder_deleted_in_part_goes_but_for_what_differs_since(installed, tmp_path, monkeypatch):
+    """Another program held two files open. The game then ran from the new folder until the next start."""
     source, settings, builds = installed
     across_drives(monkeypatch, source)
     target = tmp_path / 'drive-b' / 'Games'
@@ -555,17 +562,21 @@ def test_an_old_folder_deleted_in_part_goes_although_the_new_one_was_used_since(
     unlink = os.unlink
 
     def held(path, *args, **kwargs):
-        if Path(path).name == 'Wow.exe':
+        if Path(path).name in ('Wow.exe', 'account.wtf'):
             raise PermissionError(errno.EACCES, 'open in another program', str(path))
         unlink(path, *args, **kwargs)
     monkeypatch.setattr(move.os, 'unlink', held)
     result = move.move(Library(source), target, settings)
     assert result['leftover'] == str(source) and move.journal_path().exists()
     monkeypatch.setattr(move.os, 'unlink', unlink)
-    assert (source / '_retail_/Wow.exe').is_file() and not (source / '_retail_/WTF').exists()
+    old = (source / '_retail_/Wow.exe').read_bytes()
+    assert (source / '_retail_/WTF/account.wtf').is_file() and not (source / '_forever_/WTF').exists()
     (target / '_retail_/Wow.exe').write_bytes(b'updated since')
+    os.utime(source / '_retail_/WTF/account.wtf')       # its time says nothing, its content does
     result = move.recover(settings)
-    assert not result['leftover'] and not result['kept'] and not source.exists()
+    # Nothing tells an old version from one the user put there, so it stays and is reported.
+    assert tree(source) == {'_retail_/Wow.exe': old}
+    assert not result['leftover'] and result['kept'] == str(source)
     assert not move.journal_path().exists()
 
 
@@ -577,7 +588,7 @@ def test_what_arrives_while_a_folder_is_deleted_stays(installed, tmp_path, monke
     target.parent.mkdir()
     going = source if folder == 'old' else target
     mine = {'notes.txt': b'mine', '_retail_/Screenshots/1.jpg': b'a picture', 'Data/data/mine.zip': b'zipped',
-            '.build.info': b'written again'}
+            '.build.info': b'written again', 'Data/data/data.000': b'written again too'}
     unlink, deleted = os.unlink, []
 
     def deleting(path, *args, **kwargs):
@@ -628,21 +639,336 @@ def test_a_move_can_be_tried_again_at_once_after_the_old_folder_changed(installe
     assert (target / '_retail_/INTERFACE/Mod/mod.lua').read_text() == 'the second'
 
 
-def test_after_a_crash_only_copies_of_what_changed_since_go(scratch, monkeypatch):
+def test_after_a_crash_a_copy_goes_only_while_the_old_folder_holds_its_content(scratch, monkeypatch):
     """The game ran from the old folder before the next start, and the user moved a file by hand."""
     source, target, builds = crash_in_phase(scratch, monkeypatch, 'copying', holding='.scuffle/identity.json')
-    changed, moved, restored = (f'_forever_/{name}' for name in ('Wow.exe', 'WTF/Config.wtf', '.flavor.info'))
+    changed, moved, replaced, cut = (f'_forever_/{name}' for name in ('Wow.exe', 'WTF/Config.wtf', '.flavor.info', 'cut.lua'))
+    copied = {name: (target / name).read_bytes() for name in (changed, moved)}
     (source / changed).write_bytes(b'changed since')
     (source / moved).unlink()                   # so the copy is all there is
-    (target / restored).write_bytes(b'an older one of the user')
-    os.utime(target / restored, (1_600_000_000, 1_600_000_000))
-    copied = (target / moved).read_bytes()
+    mine = (target / replaced).read_bytes()[::-1]
+    rewrite(target / replaced, mine)
+    (source / cut).write_bytes(b'the whole file')
+    (target / cut).write_bytes(b'the who')      # as a crash in the middle of it leaves it
+    # Data is too large to compare, so there a name is enough.
+    data = next((source / 'Data/data').glob('data.*'))
+    data.write_bytes(data.read_bytes()[::-1])
+    (target / 'Data/mine.zip').write_bytes(b'zipped')
     result = move.recover(Settings.load())
-    assert tree(target) == {moved: copied, restored: b'an older one of the user'}
+    assert tree(target) == copied | {replaced: mine, 'Data/mine.zip': b'zipped'}
     assert result['recovered'] == 'undone' and result['kept'] == str(target)
     # Trying again is refused until that folder is empty, so the words say it.
     assert 'Empty that folder or choose another one' in move.kept_words(result['kept'], result['destination'])
     assert 'Empty' not in move.kept_words(str(source), result['destination'])
+
+
+def test_a_file_replaced_while_it_is_compared_stays(scratch, monkeypatch):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, 'switched')
+    game, new, read = source / '_forever_/Wow.exe', scratch / 'new', Path.open
+    new.write_bytes(b'a new version')
+
+    def replaced(path, *args, **kwargs):
+        handle = read(path, *args, **kwargs)
+        if path == game and new.exists():
+            if sys.platform == 'win32':     # which replaces no open file
+                handle.close()
+                handle = io.BytesIO(game.read_bytes())
+            os.replace(new, game)
+        return handle
+    monkeypatch.setattr(Path, 'open', replaced)
+    assert move.recover(Settings.load())['kept'] == str(source)
+    assert tree(source) == {'_forever_/Wow.exe': b'a new version'}
+
+
+@pytest.mark.parametrize('folder', ['old', 'new'])
+def test_a_running_move_deletes_only_what_is_as_it_copied_it(installed, tmp_path, monkeypatch, folder):
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    going = source if folder == 'old' else target
+    changed, shortened = (going / name for name in ('_retail_/WTF/account.wtf', '_retail_/Wow.exe'))
+    mine = {}
+
+    def edit(event):
+        if event['stage'] == ('removing_old' if folder == 'old' else 'verifying'):
+            for path, content in ((changed, changed.read_bytes()[::-1]), (shortened, shortened.read_bytes()[:-1])):
+                rewrite(path, content)
+                mine[path.relative_to(going).as_posix()] = content
+            if folder == 'new':
+                raise Cancelled('Cancelled')
+    if folder == 'old':
+        assert move.move(Library(source), target, settings, progress=edit)['kept'] == str(source)
+    else:
+        with pytest.raises(Cancelled) as stopped:
+            move.move(Library(source), target, settings, progress=edit)
+        assert stopped.value.kept == str(target)
+    assert mine and tree(going) == mine and not move.journal_path().exists()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows replaces no open file')
+def test_a_file_put_in_the_place_of_one_being_copied_stays(installed, tmp_path, monkeypatch):
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    copied, mine = target / '_retail_/Wow.exe', tmp_path / 'mine'
+    mine.write_bytes(b'the program of the user')
+
+    def cancelled():        # asked after every part of a file
+        if copied.exists() and mine.exists():
+            os.replace(mine, copied)
+        return False
+    with pytest.raises(LibraryError, match='copy is incomplete'):
+        move.move(Library(source), target, settings, cancelled=cancelled)
+    assert tree(target) == {'_retail_/Wow.exe': b'the program of the user'}
+
+
+@pytest.mark.parametrize('after', ['_retail_/WTF/account.wtf', '.build.info'])
+@pytest.mark.parametrize('now', ['gone', 'an_empty_folder', *(pytest.param(link, marks=pytest.mark.skipif(
+    sys.platform == 'win32', reason='needs links any user can make')) for link in ('a_link', 'a_linked_state'))])
+def test_deleting_stops_when_the_new_installation_disappears(installed, tmp_path, monkeypatch, after, now):
+    """The user deletes the new folder, or replaces it or its state by a link to the old one, while
+    the old one goes. An unplugged drive leaves its empty mount point."""
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    for name in ('b.wtf', 'c.wtf'):     # go after account.wtf
+        (source / '_retail_/WTF' / name).write_text(name)
+    unlink, left = os.unlink, []
+
+    def deleting(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if Path(path) == source / after:
+            gone = target / '.scuffle' if now == 'a_linked_state' else target
+            os.rename(gone, tmp_path / 'away')
+            if now == 'an_empty_folder':
+                gone.mkdir()
+            elif now != 'gone':
+                gone.symlink_to(source / gone.relative_to(target))
+            left.append(tree(source))
+    monkeypatch.setattr(move.os, 'unlink', deleting)
+    result = move.move(Library(source), target, settings)
+    assert left == [tree(source)] and '.scuffle/identity.json' in left[0]       # nothing more went
+    assert result['leftover'] == str(source) and move.journal_path().exists()
+    gone = target / '.scuffle' if now == 'a_linked_state' else target
+    if now == 'an_empty_folder':
+        gone.rmdir()
+    elif now != 'gone':
+        gone.unlink()
+    os.rename(tmp_path / 'away', gone)          # its drive is back
+    assert move.recover(settings)['recovered'] == 'finished'
+    assert not move.journal_path().exists() and not (source / '.scuffle').exists()
+    assert complete(target, builds, tmp_path)
+
+
+@pytest.mark.parametrize('phase', ['switched', 'deleting'])
+def test_an_installation_the_user_made_at_the_new_place_is_not_taken_for_the_copy(scratch, monkeypatch, phase):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, phase)
+    data = {name: content for name, content in tree(source).items() if name.startswith('Data/')}
+    shutil.rmtree(target)
+    Library(target).create()
+    made = tree(target)
+    settings = Settings.load()
+    result = move.recover(settings)
+    assert not move.journal_path().exists() and tree(target) == made
+    if phase == 'switched':
+        # The copy would carry the marker of the move, so the old folder is still whole.
+        assert result['recovered'] == 'undone' and settings.root == Settings.load().root == str(source)
+        assert complete(source, builds, scratch)
+    else:
+        # The new folder has no game data that replaces the old.
+        assert result['kept'] == str(source) and data
+        assert data.items() <= tree(source).items()
+
+
+def test_a_switched_move_without_its_marker_and_old_folder_is_finished(scratch, monkeypatch):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, 'switched')
+    (target / move.MARKER).unlink()
+    shutil.rmtree(source)
+    settings = Settings.load()
+    result = move.recover(settings)
+    assert result['recovered'] == 'finished' and not result['leftover'] and not result['kept']
+    assert settings.root == Settings.load().root == str(target) and complete(target, builds, scratch)
+    assert not move.journal_path().exists()
+
+
+@pytest.mark.parametrize('marker', ['cleared', 'of_another_move'])
+def test_a_rename_whose_marker_another_account_cleared_is_finished(installed, tmp_path, marker):
+    """The folder was renamed, then came a crash. Another account opened the new place first."""
+    source, settings, builds = installed
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    record = {'token': 'a' * 32, 'source': str(source), 'destination': str(target)}
+    move.write_journal(record | {'mode': 'rename', 'phase': 'moving', 'created': True})
+    os.rename(source, target)
+    if marker == 'of_another_move':
+        move.put_marker(target, record | {'token': 'b' * 32})
+    assert move.recover(settings)['recovered'] == 'finished'
+    assert settings.root == Settings.load().root == str(target)
+    assert not move.journal_path().exists() and complete(target, builds, tmp_path)
+    assert move.marker_token(target) == (None if marker == 'cleared' else 'b' * 32)
+
+
+@pytest.mark.parametrize('held', ['old_marker', 'new_marker', 'unreadable', 'folder', 'journal'])
+def test_what_fails_after_the_switch_waits_for_the_next_start(installed, tmp_path, monkeypatch, held):
+    """The setting names the new folder by then, so the move did not fail."""
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    (source / '_retail_/WTF/other.wtf').write_text('more')
+    unlink, replace, sync = Path.unlink, os.replace, move.system.sync_directory
+
+    def refuse(path):
+        raise PermissionError(errno.EACCES, 'open in another program', str(path))
+
+    def held_unlink(path, *args, **kwargs):
+        if path == {'old_marker': source, 'new_marker': target}.get(held, tmp_path) / move.MARKER:
+            refuse(path)
+        unlink(path, *args, **kwargs)
+
+    def held_read(read):
+        def call(path, *args, **kwargs):
+            if held == 'unreadable' and path == source / move.MARKER:
+                refuse(path)
+            return read(path, *args, **kwargs)
+        return call
+
+    def held_replace(old, new):
+        if held == 'journal' and Path(new) == move.journal_path() and b'"deleting"' in Path(old).read_bytes():
+            refuse(new)
+        replace(old, new)
+
+    def held_sync(folder):
+        if held == 'folder' and Path(folder) == source:
+            refuse(folder)
+        sync(folder)
+    with monkeypatch.context() as holding:
+        holding.setattr(Path, 'unlink', held_unlink)
+        holding.setattr(move.os, 'replace', held_replace)
+
+        def removing(event):
+            if event['stage'] == 'removing_old':
+                holding.setattr(move.system, 'sync_directory', held_sync)
+                holding.setattr(Path, 'read_text', held_read(Path.read_text))
+                holding.setattr(Path, 'read_bytes', held_read(Path.read_bytes))
+        result = move.move(Library(source), target, settings, progress=removing)
+    assert result['moved'] and result['leftover'] == str(source) and move.journal_path().exists()
+    assert settings.root == Settings.load().root == str(target)
+    # Closed only where its marker could not go, or is still needed to tell the copy.
+    assert Library(target).moving() == (held in ('new_marker', 'journal'))
+    result = move.recover(settings)
+    assert result['recovered'] == 'finished' and not result['leftover'] and not result['kept']
+    assert_moved(source, target, settings, builds, tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
+@pytest.mark.parametrize('folder', ['old', 'new'])
+def test_nothing_is_deleted_through_a_link_to_a_folder_the_user_moved(scratch, monkeypatch, folder):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, 'deleting' if folder == 'old' else 'copying',
+                                            holding='.scuffle/identity.json')
+    going = source if folder == 'old' else target
+    os.rename(going, scratch / 'elsewhere')
+    going.symlink_to(scratch / 'elsewhere')
+    before = tree(scratch / 'elsewhere')
+    result = move.recover(Settings.load())
+    assert tree(scratch / 'elsewhere') == before and going.is_symlink()
+    assert not result['leftover'] and result['kept'] == str(going) and not move.journal_path().exists()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
+@pytest.mark.parametrize('moved', ['_retail_', '_retail_/INTERFACE', '.scuffle'])
+def test_a_folder_moved_away_and_linked_back_during_the_deletion_stays(installed, tmp_path, monkeypatch, moved):
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    (source / '_retail_/INTERFACE/Mod').mkdir()
+    (source / '_retail_/INTERFACE/Mod/mod.lua').write_text('an addon')
+    unlink, elsewhere, before = os.unlink, tmp_path / 'elsewhere', []
+
+    def deleting(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if Path(path) == source / '_retail_/WTF/account.wtf':       # the first that goes
+            os.rename(source / moved, elsewhere)
+            (source / moved).symlink_to(elsewhere)
+            before.append(tree(elsewhere))
+    monkeypatch.setattr(move.os, 'unlink', deleting)
+    assert move.move(Library(source), target, settings)['leftover'] == str(source)
+    assert before and before[0] and tree(elsewhere) == before[0] and move.journal_path().exists()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
+def test_an_old_folder_replaced_by_a_link_to_the_new_one_during_the_deletion_stays(installed, tmp_path, monkeypatch):
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    for name in ('b.wtf', 'c.wtf'):     # go after account.wtf, from the same folder
+        (source / '_retail_/WTF' / name).write_text(name)
+    unlink, before = os.unlink, []
+
+    def deleting(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if Path(path) == source / '_retail_/WTF/account.wtf':
+            os.replace(source, tmp_path / 'away')
+            source.symlink_to(target)
+            before.append(tree(target))
+    monkeypatch.setattr(move.os, 'unlink', deleting)
+    assert move.move(Library(source), target, settings)['leftover'] == str(source)
+    assert before == [tree(target)] and move.journal_path().exists()
+
+
+def test_a_mount_that_appears_during_the_deletion_stops_it(installed, tmp_path, monkeypatch):
+    """A bind mount of the same drive shows only in the mount table."""
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    unlink, mounts, before = os.unlink, [], []
+
+    def deleting(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if Path(path) == source / '_retail_/WTF/account.wtf':
+            mounts.append(source / '_retail_/INTERFACE')
+            before.append(tree(source))
+    monkeypatch.setattr(move, 'mount_points', lambda: list(mounts))
+    monkeypatch.setattr(move.os, 'unlink', deleting)
+    assert move.move(Library(source), target, settings)['leftover'] == str(source)
+    assert before == [tree(source)] and move.journal_path().exists()
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
+@pytest.mark.parametrize('name', ['_retail_/WTF/account.wtf', 'Data/data/data.001'])
+def test_a_file_the_new_folder_has_only_as_a_link_to_the_old_one_stays(installed, tmp_path, monkeypatch, name):
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    (source / 'Data/data/data.001').write_bytes(b'more game data')      # so the new folder has some without it
+    content = (source / name).read_bytes()
+
+    def link(event):
+        if event['stage'] == 'removing_old':
+            (target / name).unlink()
+            (target / name).symlink_to(source / name)
+    result = move.move(Library(source), target, settings, progress=link)
+    assert result['kept'] == str(source) and not result['leftover']
+    assert (source / name).read_bytes() == (target / name).read_bytes() == content
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
+def test_a_folder_the_new_one_has_only_as_a_link_into_the_old_one_stays(scratch, monkeypatch):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, 'switched')
+    only = {}
+    for name in ('_forever_/WTF', 'Data'):
+        shutil.rmtree(target / name)
+        (target / name).symlink_to(source / name)
+        only |= {f'{name}/{path}': content for path, content in tree(source / name).items()}
+    result = move.recover(Settings.load())
+    assert only and tree(source) == only and result['kept'] == str(source)
 
 
 @pytest.mark.parametrize('now', ['old_leads_to_new', 'new_leads_to_old', 'new_lies_in_old'])
@@ -718,10 +1044,27 @@ def test_a_drive_away_at_the_recovery_does_not_lock_the_installation(scratch, mo
         pass
 
 
+@pytest.mark.parametrize('phase', ['copying', 'switched'])
+def test_an_installation_opens_after_the_user_deleted_the_record_of_its_move(scratch, monkeypatch, phase):
+    """As the message about a damaged record says. Both folders still carry the marker then."""
+    source, target, builds = crash_in_phase(scratch, monkeypatch, phase, holding='.scuffle/identity.json')
+    move.journal_path().write_text('{"cut sh')
+    with pytest.raises(LibraryError, match='Delete that file'):
+        move.recover(Settings.load())
+    assert Library(source).moving() and Library(target).moving()
+    move.journal_path().unlink()
+    settings = Settings.load()
+    assert move.recover(settings) is None
+    with Library(settings.root).locked():
+        pass
+    assert complete(Path(settings.root), builds, scratch)
+
+
 def test_an_installation_an_earlier_version_left_locked_opens_again(installed):
     """Its drive was away while the move was settled, so only the marker on it is left."""
     source, settings, builds = installed
-    move.put_marker(source, {'token': 'a' * 32, 'source': str(source), 'destination': '/gone'})
+    record = {'token': 'a' * 32, 'source': str(source), 'destination': '/gone'}
+    (source / move.MARKER).write_text(json.dumps(record))       # without the place of the journal
     assert move.recover(settings) is None
     with Library(source).locked():
         pass
@@ -762,17 +1105,21 @@ def test_a_start_of_another_account_leaves_a_folder_closed_while_it_moves(instal
 
 
 @pytest.mark.skipif(sys.platform == 'win32' or os.geteuid() == 0, reason='needs a folder this user cannot read')
-def test_a_marker_that_names_a_private_folder_of_another_account_stays(installed, tmp_path):
+@pytest.mark.parametrize('private', ['folder', 'marker'])
+def test_a_marker_that_names_a_private_folder_of_another_account_stays(installed, tmp_path, monkeypatch, private):
     source, settings, builds = installed
-    private = tmp_path / 'private'
-    record = {'token': 'a' * 32, 'source': str(source), 'destination': str(private / 'Games')}
-    move.put_marker(source, record)
-    move.put_marker(private / 'Games', record)
-    private.chmod(0)
+    other = tmp_path / 'private' / 'Games'
+    record = {'token': 'a' * 32, 'source': str(source), 'destination': str(other)}
+    with monkeypatch.context() as account:
+        account.setattr(settings_module, 'data_dir', lambda: tmp_path / 'other-data')
+        move.put_marker(source, record)
+        move.put_marker(other, record)
+    closed = other.parent if private == 'folder' else other / move.MARKER    # written for its owner alone
+    closed.chmod(0)
     try:
         assert move.recover(settings) is None and Library(source).moving()
     finally:
-        private.chmod(0o700)
+        closed.chmod(0o700)
 
 
 @pytest.mark.parametrize('phase', ['copying', 'deleting'])
@@ -795,9 +1142,63 @@ def test_a_move_whose_folders_are_gone_is_forgotten_once_another_installation_is
     assert move.move(Library(third), scratch / 'Fourth', settings)['moved']
 
 
-def test_an_old_folder_whose_client_state_is_damaged_stays_while_its_game_runs(scratch, monkeypatch):
+@pytest.mark.parametrize('phase', ['copying', 'deleting'])
+def test_a_new_installation_at_a_place_of_a_dead_move_is_used(scratch, monkeypatch, phase):
+    """One drive is gone for good. The user empties the other folder and installs there again."""
+    source, target, builds = crash_in_phase(scratch, monkeypatch, phase, holding='.scuffle/identity.json')
+    gone, place = (source, target) if phase == 'copying' else (target, source)
+    shutil.rmtree(gone)
+    with pytest.raises(LibraryError, match='If it is gone for good, delete .*move.json'):
+        move.recover(Settings.load())
+    shutil.rmtree(place)
+    shutil.copytree(scratch / 'pristine', place)
+    settings, before = Settings(root=str(place)), tree(place)
+    settings.save()
+    result = move.recover(settings)
+    assert result['recovered'] == 'nothing' and not result['kept'] and not move.journal_path().exists()
+    assert tree(place) == before and settings.root == Settings.load().root == str(place)
+    assert move.move(Library(place), scratch / 'Fourth', settings)['moved']
+
+
+@pytest.mark.parametrize('phase', ['copying', 'deleting'])
+def test_a_marker_that_fails_to_be_read_waits_for_the_next_start(scratch, monkeypatch, phase):
+    """The drive answers with an error, which does not say that the folder is another's."""
+    source, target, builds = crash_in_phase(scratch, monkeypatch, phase, holding='.scuffle/identity.json')
+    going, stays = (target, source) if phase == 'copying' else (source, target)
+    read, before = Path.read_text, tree(going)
+
+    def failing(path, *args, **kwargs):
+        if path == going / move.MARKER:
+            raise OSError(errno.EIO, 'Input/output error', str(path))
+        return read(path, *args, **kwargs)
+    with monkeypatch.context() as drive:
+        drive.setattr(Path, 'read_text', failing)
+        assert move.recover(Settings.load())['leftover'] == str(going)
+    assert tree(going) == before and move.journal_path().exists()
+    result = move.recover(Settings.load())
+    assert not result['leftover'] and not result['kept'] and not going.exists()
+    assert complete(stays, builds, scratch) and not move.journal_path().exists()
+
+
+@pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='needs a named pipe')
+def test_recovery_does_not_wait_for_a_pipe_in_the_place_of_a_marker(scratch, monkeypatch):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, 'copying', holding=move.MARKER)
+    (target / move.MARKER).unlink()
+    os.mkfifo(target / move.MARKER)
+    recovery = threading.Thread(target=lambda: move.recover(Settings.load()), daemon=True)
+    recovery.start()
+    recovery.join(30)
+    assert not recovery.is_alive() and complete(source, builds, scratch)
+
+
+# Cut short, and JSON that is no client state.
+DAMAGED = ['{"pro', '{"product": "wowf"}', '["wowf"]', '{"folder": null}']
+
+
+@pytest.mark.parametrize('state', DAMAGED)
+def test_an_old_folder_whose_client_state_is_damaged_stays_while_its_game_runs(scratch, monkeypatch, state):
     source, target, builds = crash_in_phase(scratch, monkeypatch, 'switched')
-    (source / '.scuffle/clients/wowf/state.json').write_text('{"pro')
+    (source / '.scuffle/clients/wowf/state.json').write_text(state)
     game = [(1, str(source / '_forever_/Wow.exe'), str(source / '_forever_'))]
     monkeypatch.setattr(move.system, 'running_executables', lambda *names: game)
     before = tree(source)
@@ -805,12 +1206,13 @@ def test_an_old_folder_whose_client_state_is_damaged_stays_while_its_game_runs(s
     assert tree(source) == before and move.journal_path().exists()
 
 
-def test_a_client_state_cut_short_in_the_copy_does_not_block_its_removal(scratch, monkeypatch):
-    """A crash or a full drive while state.json is copied leaves the start of it, or nothing."""
+@pytest.mark.parametrize('state', DAMAGED)
+def test_a_client_state_damaged_in_the_copy_does_not_block_its_removal(scratch, monkeypatch, state):
+    """A crash, a full drive or a failing one while state.json is copied."""
     source, target, builds = crash_in_phase(scratch, monkeypatch, 'copying')
-    state = target / '.scuffle/clients/wowf/state.json'
-    state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_bytes((source / '.scuffle/clients/wowf/state.json').read_bytes()[:20])
+    copied = target / '.scuffle/clients/wowf/state.json'
+    copied.parent.mkdir(parents=True, exist_ok=True)
+    copied.write_text(state)
     move.put_marker(target, move.read_journal())
     result = move.recover(Settings.load())
     assert result['recovered'] == 'undone' and not result['leftover'] and not target.exists()
@@ -837,3 +1239,12 @@ def test_a_setting_that_failed_after_it_was_written_names_the_old_folder_again(i
         move.move(Library(source), target, settings)
     assert failed and settings.root == Settings.load().root == str(source)
     assert complete(source, builds, tmp_path) and not target.exists() and not move.journal_path().exists()
+
+
+def test_the_same_folder_in_another_case_is_the_same_place(tmp_path, monkeypatch):
+    folder, other_case = tmp_path / 'Games', tmp_path / 'GAMES'
+    folder.mkdir()
+    assert not move.same_place(folder, tmp_path / 'other')
+    if not other_case.exists():         # as macOS sees names, where this drive does not
+        monkeypatch.setattr(move.os.path, 'samefile', lambda a, b: str(a).casefold() == str(b).casefold())
+    assert move.same_place(folder, other_case) and not move.same_place(folder, tmp_path)

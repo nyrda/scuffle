@@ -19,7 +19,7 @@ setting ends up pointing at it.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import json
 import os
@@ -42,7 +42,8 @@ SPARE = 1 << 30           # room a copy leaves on the new drive, as an install d
 CHUNK = 8 << 20
 HEAD = 1 << 20            # the part of a large file compared at each end
 WHOLE = 4 << 20           # files up to this size are compared whole
-COARSEST_TIME = 2         # seconds, how exactly a FAT drive keeps a file's time
+# What reading a damaged client state raises: it is no JSON, or JSON of another shape.
+MALFORMED = (ValueError, KeyError, TypeError, AttributeError)
 
 
 def journal_path() -> Path:
@@ -57,7 +58,12 @@ def same_place(a, b) -> bool:
     """Whether two paths name the same folder, spelled as the file system compares names."""
     if not a or not b:
         return False
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    if os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b)):
+        return True
+    try:
+        return os.path.samefile(a, b)       # macOS compares names without case, and normcase does not
+    except OSError:
+        return False
 
 
 def inside(path: Path, folder: Path) -> bool:
@@ -87,6 +93,10 @@ def same_file_system(a: Path, b: Path) -> bool:
         real = Path(os.path.realpath(path))
         return max((p for p in points if real.is_relative_to(p)), key=lambda p: len(p.parts), default=Path('/'))
     return mount(a) == mount(existing)
+
+
+def is_link(path: Path) -> bool:
+    return os.path.islink(path) or getattr(os.path, 'isjunction', lambda path: False)(path)
 
 
 # Checks
@@ -156,13 +166,7 @@ def survey(root: Path) -> tuple[list[str], dict[str, int]]:
     """
     root = Path(root)
     device = root.lstat().st_dev
-    try:
-        mounted = [p for p in mount_points() if p != root and p.is_relative_to(root)]
-    except LibraryError:
-        raise LibraryError('Linux mount information is unreadable, so Scuffle cannot check the folder '
-                           'and does not move it.') from None
-    if mounted:
-        raise LibraryError(f'Another file system is mounted at {mounted[0]}. Unmount it, then move the folder.')
+    refuse_mounts(root)
     folders, files = [], {}
 
     def unreadable(error):
@@ -172,7 +176,7 @@ def survey(root: Path) -> tuple[list[str], dict[str, int]]:
             path = Path(directory) / name
             relative = path.relative_to(root).as_posix()
             info = path.lstat()
-            if stat.S_ISLNK(info.st_mode) or getattr(path, 'is_junction', lambda: False)():
+            if is_link(path):
                 raise LibraryError(f'The installation folder holds a link at {relative}. '
                                    'Scuffle does not move links. Remove it, then try again.')
             if info.st_dev != device or os.path.ismount(path):
@@ -184,6 +188,17 @@ def survey(root: Path) -> tuple[list[str], dict[str, int]]:
             elif relative not in TRANSIENT and not (relative.startswith(f'{STATE_DIR}/') and relative.endswith('-shm')):
                 files[relative] = info.st_size
     return sorted(folders), files       # sorted, parents first, the same for any listing order
+
+
+def refuse_mounts(root: Path) -> None:
+    """Refuse a folder with a mount inside. A bind mount shows only in Linux's mount table."""
+    try:
+        mounted = [p for p in mount_points() if p != root and p.is_relative_to(root)]
+    except LibraryError:
+        raise LibraryError('Linux mount information is unreadable, so Scuffle cannot check the folder '
+                           'and does not move it.') from None
+    if mounted:
+        raise LibraryError(f'Another file system is mounted at {mounted[0]}. Unmount it, then move the folder.')
 
 
 # Journal and markers
@@ -207,7 +222,8 @@ def read_journal() -> dict | None:
     except (OSError, ValueError):
         valid = False
     if not valid:
-        raise LibraryError(f'The record of an unfinished move is damaged: {path}. Nothing was changed.')
+        raise LibraryError(f'The record of an unfinished move is damaged: {path}. Nothing was changed. '
+                           'Delete that file to go on with the installation folder in the settings.')
     return record
 
 
@@ -229,20 +245,36 @@ def _sweep_temporary(path: Path) -> None:
             stray.unlink(missing_ok=True)
 
 
-def marker_token(root: Path) -> str | None:
-    """The token of the move a folder belongs to, if it carries one."""
+def read_marker(root: Path) -> dict | None:
+    """What the marker of a folder says, or None without one or with a damaged one. One that is
+    there but cannot be read now raises, since nothing should be settled without knowing."""
     path = Path(root) / MARKER
     try:
-        if (Path(root) / STATE_DIR).is_symlink() or path.is_symlink() or not path.is_file():
+        if is_link(path.parent) or not stat.S_ISREG(os.lstat(path).st_mode):
             return None
-        token = json.loads(path.read_text()).get('token')
-    except (OSError, ValueError, AttributeError):
+        record = json.loads(path.read_text())
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
-    return token if isinstance(token, str) else None
+    return record if isinstance(record, dict) else None
+
+
+def carries(root: Path, token: str) -> bool:
+    """Whether a folder carries the marker of the move with token. Raises as read_marker does."""
+    return (read_marker(root) or {}).get('token') == token
+
+
+def marker_token(root: Path) -> str | None:
+    """The token of the move a folder belongs to, if it carries one that can be read."""
+    try:
+        return (read_marker(root) or {}).get('token')
+    except OSError:
+        return None
 
 
 def put_marker(root: Path, record: dict) -> None:
-    atomic_json(Path(root) / MARKER, {key: record[key] for key in ('token', 'source', 'destination')})
+    """Mark a folder as part of a move, with the place of its journal, which is this account's own."""
+    marker = {key: record[key] for key in ('token', 'source', 'destination')}
+    atomic_json(Path(root) / MARKER, marker | {'journal': str(journal_path())})
 
 
 def clear_marker(root: Path) -> None:
@@ -251,6 +283,13 @@ def clear_marker(root: Path) -> None:
         (Path(root) / MARKER).unlink(missing_ok=True)
         _sweep_temporary(Path(root) / MARKER)
         system.sync_directory(state)
+
+
+def release(root: Path, token: str) -> None:
+    """Clear the marker, unless it belongs to another move. One that cannot be read raises, since
+    it can be that of another account."""
+    if (read_marker(root) or {}).get('token', token) == token:
+        clear_marker(root)
 
 
 def save_root(settings, root: Path) -> None:
@@ -388,7 +427,8 @@ def _finish_rename(record: dict, settings, emit) -> dict:
 
 
 def _copy(record: dict, folders: list[str], files: dict[str, int], made: dict, settings, emit, cancelled) -> dict:
-    """Copy, check and switch. made takes note of each folder and file copied, for an undo to know them."""
+    """Copy, check and switch. made remembers each folder and file copied, with the stamps of the
+    original and the copy, so a deletion knows them without reading them again."""
     source, target = Path(record['source']), Path(record['destination'])
     total = sum(files.values())
     free = shutil.disk_usage(target if target.exists() else target.parent).free
@@ -416,12 +456,11 @@ def _copy(record: dict, folders: list[str], files: dict[str, int], made: dict, s
     emit({'stage': 'copying', 'bytes': 0, 'total_bytes': total})
     for folder in folders:
         (target / folder).mkdir(exist_ok=True)
-        made[folder] = None
+        made[folder] = None, None
     # The identity last, so an unfinished copy is never taken for an installation.
     identity = f'{STATE_DIR}/identity.json'
     for relative in sorted(files, key=lambda name: name == identity):
-        _copy_file(source / relative, target / relative, advance)
-        made[relative] = _stamp(os.lstat(target / relative))
+        _copy_file(source, target, relative, made, advance)
         if cancelled():
             raise Cancelled('Cancelled')
     for folder in sorted(folders, key=lambda name: -name.count('/')):
@@ -444,24 +483,36 @@ def _copy(record: dict, folders: list[str], files: dict[str, int], made: dict, s
         raise LibraryError(f'The settings could not be saved, so the installation stays where it was. '
                            f'{error.strerror or error}') from None
     emit({'stage': 'removing_old'})
-    leftover, kept = _delete_old(record)
-    # The new folder stays closed to other processes until the old one is gone. What cannot
-    # be deleted waits for the next start, and does not keep the new folder closed.
-    clear_marker(target)
-    if not leftover:
-        drop_journal()
+    leftover, kept = _delete_old(record, made)
+    try:
+        _open_new(record, leftover)
+    except OSError:
+        # Such as its marker held open by a virus scanner. The folder has moved all the same, and
+        # the next start settles the rest.
+        leftover = leftover or str(source)
     return {'moved': True, 'copied': True, 'source': str(source), 'destination': str(target),
             'leftover': leftover, 'kept': kept}
 
 
-def _copy_file(source: Path, target: Path, advance) -> None:
-    with source.open('rb') as reader, target.open('xb') as writer:      # never over an existing file
-        while chunk := reader.read(CHUNK):
-            writer.write(chunk)
-            advance(len(chunk))
-        writer.flush()
-        os.fsync(writer.fileno())
-    shutil.copystat(source, target, follow_symlinks=False)      # times and permissions, as before
+def _copy_file(source: Path, target: Path, name: str, made: dict, advance) -> None:
+    """Copy one file and remember it in made, also when it is cut short."""
+    original = _stamp(os.lstat(source / name))      # before it is read, so a later change always shows
+    with (source / name).open('rb') as reader:
+        writer = (target / name).open('xb')         # never over an existing file
+        opened = os.fstat(writer.fileno())
+        try:
+            with writer:
+                while chunk := reader.read(CHUNK):
+                    writer.write(chunk)
+                    advance(len(chunk))
+                writer.flush()
+                os.fsync(writer.fileno())
+            shutil.copystat(source / name, target / name, follow_symlinks=False)    # times and permissions, as before
+        finally:
+            with suppress(OSError):
+                copied = os.lstat(target / name)
+                if os.path.samestat(opened, copied):    # not a file the user put in its place meanwhile
+                    made[name] = original, _stamp(copied)
 
 
 def _verify(source: Path, target: Path, folders: list[str], files: dict[str, int], cancelled) -> None:
@@ -534,7 +585,8 @@ def recover(settings, *, delete: bool = True, progress=None) -> dict | None:
 
 def _clear_stale_marker(root: str) -> None:
     """Open an installation whose marker has no journal, such as one whose drive was away while
-    an earlier Scuffle settled its move. That deletes nothing, since a deletion needs the marker."""
+    an earlier Scuffle settled its move, or whose journal the user deleted. That deletes nothing,
+    since a deletion needs the marker."""
     if root and Library(root).moving() and Library(root).exists() and not _moved_by_another(Path(root)):
         clear_marker(Path(root))
 
@@ -542,20 +594,24 @@ def _clear_stale_marker(root: str) -> None:
 def _moved_by_another(root: Path) -> bool:
     """Whether the marker here belongs to a move of another account, which has its own journal.
 
-    Both folders carry the marker while such a move copies or waits for its recovery. One this
+    A marker names its journal. One of an earlier Scuffle does not, and then the other folder
+    tells: both carry the marker while such a move copies or waits for its recovery. One this
     account may not look into can be the other of them. A missing one does not count: its drive
     can be away, but it is missing just the same after an earlier Scuffle left the marker behind.
     """
     try:
-        record = json.loads((root / MARKER).read_text())
-        token, places = record['token'], [Path(record[key]) for key in ('source', 'destination')]
+        record = read_marker(root) or {}
     except OSError:
-        return True
-    except (ValueError, KeyError, TypeError):
+        return True             # a marker is private to the account that wrote it
+    if record.get('journal') == str(journal_path()):
+        return False            # the journal is gone, so no move goes on with it
+    try:
+        token, places = record['token'], [Path(record[key]) for key in ('source', 'destination')]
+    except MALFORMED:
         return False            # damaged, so no move goes on with it
     for place in places:
         try:
-            if not os.path.samestat(os.stat(place / MARKER), os.stat(root / MARKER)) and marker_token(place) == token:
+            if carries(place, token) and not os.path.samestat(os.stat(place / MARKER), os.stat(root / MARKER)):
                 return True
         except PermissionError:
             return True
@@ -573,31 +629,35 @@ def _resolve(record: dict, settings, *, delete: bool = True, emit=lambda event: 
             switched = True
         elif marker_token(source) == token:
             switched = False
-        elif Library(source).exists() or Library(target).exists():
+        elif Library(source).exists():
             drop_journal()          # the marker was never written, or already removed
             return {'recovered': 'nothing', 'source': str(source), 'destination': str(target),
                     'leftover': '', 'kept': ''}
         else:
-            switched = False        # nothing is there to tell, see below
+            # Renamed, and the marker cleared since, such as by the start of another account that
+            # uses the new folder. Or nothing is there to tell, see below.
+            switched = Library(target).exists()
     else:
-        switched = record['phase'] in ('switched', 'deleting')
-        if switched and not Library(target).exists():
-            # The checked copy is gone or was replaced since. Before deleting began the old
-            # folder is whole, so the move is undone. After it, nothing more is deleted.
-            if record['phase'] == 'deleting':
-                problem = (f'The new installation folder {target} is gone, and the old one '
-                           f'at {source} is partly removed. Scuffle deletes nothing more.')
-            switched = False
+        switched = record['phase'] in ('switched', 'deleting') and Library(target).exists()
+        if record['phase'] == 'deleting' and not switched:
+            # The checked copy is gone. The old folder is no longer whole, so nothing more is deleted.
+            problem = (f'The new installation folder {target} is gone, and the old one '
+                       f'at {source} is partly removed. Scuffle deletes nothing more. Connect the drive of the '
+                       f'new folder, then start Scuffle again. If it is gone for good, delete {journal_path()}.')
+        elif switched and record['phase'] == 'switched' and not carries(target, token):
+            # Not the copy, which carries the marker until deleting began, but an installation made
+            # there since. The old folder is still whole, so the move is undone if it is there.
+            switched = not Library(source).exists()
     if not switched and not problem and not Library(source).exists():
         # Its drive is away, perhaps with an empty mount point left. The journal stays, since
         # the marker on that drive locks the installation until this move is settled.
         problem = (f'Neither {source} nor {target} holds the whole installation now. Connect its drive, '
                    f'then start Scuffle again. If it is gone for good, delete {journal_path()}.')
     if problem:
-        if not settings.root or not Library(settings.root).exists() \
-                or any(same_place(settings.root, place) for place in (source, target)):
+        if not settings.root or not Library(settings.root).exists() or carries(Path(settings.root), token):
             raise LibraryError(problem)
-        # The user has another installation by now, so nothing waits for these two. What is
+        # The user has another installation by now, perhaps made at one of these places, where
+        # this move's would carry its marker. So nothing waits for these two any more. What is
         # left of them may be all there is, so it stays, without a marker that locks it.
         left = [place for place in (source, target) if marker_token(place) == token]
         for place in left:
@@ -612,20 +672,24 @@ def _resolve(record: dict, settings, *, delete: bool = True, emit=lambda event: 
         if not same_place(settings.root, target) and (not settings.root or same_place(settings.root, source)):
             save_root(settings, target)
         if record['mode'] == 'rename':
-            clear_marker(target)
+            release(target, token)
             drop_journal()
             return result
         if not delete:
             return result | {'pending': True}
         emit({'stage': 'removing_old'})
-        result['leftover'], result['kept'] = _delete_old(record)
-        clear_marker(target)
+        result['leftover'], result['kept'] = _delete_old(record, made)
+        _open_new(record, result['leftover'])
+        return result
     else:
         # A save that failed late, such as at the sync, can have replaced the file all the same.
         if same_place(settings.root, target) or same_place(settings_module.Settings.load().root, target):
             save_root(settings, source)
-        clear_marker(source)
-        partial = record['mode'] == 'copy' and marker_token(target) == token
+        release(source, token)
+        try:
+            partial = record['mode'] == 'copy' and carries(target, token)
+        except OSError:
+            partial = True      # it cannot be told now, so _delete_marked leaves it for the next start
         if partial and not delete:
             return result | {'pending': True}
         if partial:
@@ -661,7 +725,7 @@ def _marker_debris(target: Path) -> list[Path]:
     return inside + [state]
 
 
-def _delete_old(record: dict) -> tuple[str, str]:
+def _delete_old(record: dict, made: dict | None) -> tuple[str, str]:
     """Delete the old folder after the switch. Returns what _delete_marked does."""
     source, target = Path(record['source']), Path(record['destination'])
     try:
@@ -670,142 +734,236 @@ def _delete_old(record: dict) -> tuple[str, str]:
     except OSError:
         pass                    # already deleted. Anything else stops _delete_marked too
     if record['phase'] != 'deleting':
-        write_journal(record | {'phase': 'deleting'})       # from here the old folder may be partly gone
-    return _delete_marked(record, old=True)
+        if not Library(target).exists():
+            return str(source), ''      # the old folder is still whole, so the next start undoes the move
+        try:
+            write_journal(record | {'phase': 'deleting'})       # from here the old folder may be partly gone
+        except OSError:
+            return str(source), ''
+        record['phase'] = 'deleting'
+    return _delete_marked(record, old=True, made=made)
 
 
-def _delete_marked(record: dict, *, old: bool, made: dict | None = None) -> tuple[str, str]:
+def _open_new(record: dict, leftover: str) -> None:
+    """Open the new folder, which stays closed to other processes while the old one is deleted.
+
+    What could not be deleted waits for the next start and does not keep the new folder closed.
+    Only while the journal still says switched, the marker has to stay, since it alone tells the
+    copy from an installation made there later. And one reached through a link the user made
+    meanwhile is that of the old folder, which still needs it.
+    """
+    source, target = Path(record['source']), Path(record['destination'])
+    if not leftover or record['phase'] == 'deleting' and not same_place(source, target):
+        release(target, record['token'])
+    if not leftover:
+        drop_journal()
+
+
+def _delete_marked(record: dict, *, old: bool, made: dict | None) -> tuple[str, str]:
     """Delete the old folder, or else the unfinished copy, if it carries this move's marker.
 
-    The marker goes last, and what may be the user's stays, see _deletable. made is what this
-    running move copied. Returns the folder if something could not be deleted, which waits for
-    the next start, or '', and the folder if anything stays in it for good, or ''.
+    The marker goes last, and what may be the user's stays, see _Deletion. Returns the folder if
+    something could not be deleted, which waits for the next start, or '', and the folder if
+    anything stays in it for good, or ''. Whatever fails ends as the first, since the setting
+    already names the right folder.
     """
     root, other = Path(record['source']), Path(record['destination'])
     if not old:
         root, other = other, root
-    state = root / STATE_DIR
-    if marker_token(root) == record['token']:
-        try:
-            names, files = survey(root)         # no links or mounts crept in since
-            folders = {name: os.stat(root / name) for name in ['', *names]}
-            stays = os.stat(other)
-            if any(os.path.samestat(info, stays) for info in folders.values()):
-                return str(root), ''            # the folder that stays is this one or lies in it by now
-            library = Library(root)
-            if any(_runs(library, code, old) for code in library.installed()):
-                return str(root), ''            # a game started from it after all. The next start tries again
-            folders, files = _deletable(root, other, folders, files, old=old, made=made or {})
-        except (LibraryError, OSError, ValueError):
-            return str(root), ''
-        if not _delete_listed(root, folders, files) or not _empty_state(state):
-            return str(root), ''
-        clear_marker(root)
-    if root.is_symlink():
-        return '', ''           # never this move's
-    _remove_folder(state)
+    if is_link(root):
+        # The user moved the folder away and linked it back, so it is not this move's any more.
+        return '', str(root) if os.path.isdir(root) else ''
+    try:
+        if carries(root, record['token']):
+            if not _Deletion(root, other, old=old, made=made).run():
+                return str(root), ''
+            clear_marker(root)
+    except (LibraryError, OSError, *MALFORMED):
+        return str(root), ''
+    _remove_folder(root / STATE_DIR)
     if old or record['created']:
         _remove_folder(root)
-    return '', str(root) if root.is_dir() and any(root.iterdir()) else ''
+    return '', str(root) if _holds_anything(root) else ''
 
 
-def _runs(library: Library, code: str, old: bool) -> bool:
-    try:
-        return library.running(code)
-    except ValueError:
-        if old:
-            raise
-        return False        # its state was cut short in the copy, which was never an installation
-
-
-def _deletable(root: Path, other: Path, folders: dict[str, os.stat_result], files: dict[str, int], *,
-               old: bool, made: dict) -> tuple[dict[str, os.stat_result], dict[str, tuple]]:
-    """What goes of the old folder, or else of the unfinished copy. The rest may be the user's.
-
-    A user, a game or an addon manager can use either folder while a copy runs and after a
-    crash. So a file or folder goes only if other, the folder that stays, has that name too. A
-    file must also have nothing to lose: other holds its content, or it is an old version,
-    which means that since the move began the one in other changed and this one did not.
-
-    What this running move made goes in any case, and so does the old folder's Data, since the
-    game writes there and the user does not.
-    """
-    began = os.stat(root / MARKER).st_mtime_ns
-
-    def changed(info: os.stat_result, in_old: bool) -> bool:
-        # A copy keeps the time its original was written. The second time is that of the copying,
-        # but in the old folder it tells a file put there with an older date.
-        return (max(info.st_mtime_ns, info.st_ctime_ns) if in_old else info.st_mtime_ns) >= began
-
-    def goes(name: str, info: os.stat_result) -> bool:
-        if old and name.split('/')[0] == 'Data':
-            return True
+def _in_use(root: Path, old: bool) -> bool:
+    """Whether a game runs from a folder that is about to be deleted."""
+    library = Library(root)
+    for code in library.installed():
         try:
-            namesake = os.lstat(other / name)
+            if library.running(code):
+                return True
+        except MALFORMED:
+            if old:
+                raise
+            # Cut short or damaged in the copy, which was never an installation.
+    return False
+
+
+class _Deletion:
+    """Deleting the old folder, or else the unfinished copy, but for its marker and what may be the user's.
+
+    A user, a game or an addon manager can use either folder while a copy runs and after a crash.
+    So a file goes only if other, the folder that stays, holds its content, or if this running
+    move copied it and it did not change since. made remembers that and is None after a crash.
+    Then contents are compared. No rule asks which of two files is newer, since a restored backup
+    or another clock makes times lie. A folder goes when it is empty and other has it too, or
+    this move made it.
+
+    Data is too large to compare. The old folder's goes whole, since the game writes there and the
+    user does not, but only while other has game data of its own. After a crash the copy's goes
+    where the old folder has that name.
+    """
+
+    def __init__(self, root: Path, other: Path, *, old: bool, made: dict | None):
+        self.root, self.other, self.old, self.made = root, other, old, made
+        self.installation = other / STATE_DIR / 'identity.json'
+        names, files = survey(root)             # no links or mounts crept in since
+        self.folders = ['', *(name for name in names if name.split('/')[0] != STATE_DIR)]     # parents first
+        self.files: dict[str, list[str]] = {}
+        for name in files:
+            if not name.startswith(f'{STATE_DIR}/'):
+                self.files.setdefault(name.rpartition('/')[0], []).append(name)
+        self.data = {name: _stamp(os.lstat(root / name)) for name in files if name.startswith('Data/')}
+        self.device = os.lstat(root).st_dev
+        self.own = {_identity(root / name) for name in ['', *names]}
+
+    def run(self) -> bool:
+        """False when something that should go is still there."""
+        if _in_use(self.root, self.old):
+            return False                # started from it after all. The next start tries again
+        done = True
+        for folder in reversed(self.folders):
+            self.check(folder)
+            try:
+                done = self.empty(folder) and done
+            except (FileNotFoundError, NotADirectoryError):
+                pass                    # the user removed it
+            except OSError:
+                done = False
+        if not done:
+            return False
+        self.check(STATE_DIR)
+        return _empty_state(self.root / STATE_DIR)
+
+    def check(self, folder: str) -> None:
+        """Stop everything once the installation that stays is gone, or folder leads elsewhere."""
+        self.check_other()
+        refuse_mounts(self.root)
+        path = Path(folder)
+        for part in [path, *path.parents]:
+            try:
+                device = os.lstat(self.root / part).st_dev
+            except (FileNotFoundError, NotADirectoryError):
+                continue                # the user removed it
+            if device != self.device or is_link(self.root / part):
+                raise LibraryError(f'{self.root / part} leads to another folder now.')
+
+    def check_other(self) -> None:
+        """The user can delete the folder that stays, or replace it by a link to this one."""
+        if not _is_kind(self.installation, stat.S_IFREG) \
+                or self.own & {_identity(self.other), _identity(self.installation.parent)}:
+            raise LibraryError(f'{self.other} is no installation of its own any more.')
+
+    def empty(self, folder: str) -> bool:
+        """Delete what may go in folder, and then folder itself. False when that fails."""
+        if self.leads_back(folder):
+            return True
+        path = self.root / folder
+        replaced = self.old and folder.split('/')[0] == 'Data' and self.other_has_game_data()
+        # Not in one all(), which would stop at the first file that cannot be deleted.
+        done = [self.delete_file(name, replaced) for name in self.files.get(folder, ())]
+        if folder and not os.listdir(path) and (replaced or self.folder_goes(folder)):
+            done.append(_remove(os.rmdir, path))
+        else:
+            system.sync_directory(path)     # what arrived meanwhile stays, and its folder with it
+        return all(done)
+
+    def leads_back(self, folder: str) -> bool:
+        """Whether other has folder only as a link or mount of the user into this one."""
+        try:
+            return _identity(self.other / folder) in self.own
+        except OSError:
+            return False
+
+    def other_has_game_data(self) -> bool:
+        for folder in ('Data', 'Data/data'):
+            if is_link(self.other / folder) or self.leads_back(folder):
+                return False
+        try:
+            return any(re.fullmatch(r'data\.\d+', name) and _is_kind(self.other / 'Data/data' / name, stat.S_IFREG)
+                       for name in os.listdir(self.other / 'Data/data'))
         except (FileNotFoundError, NotADirectoryError):
             return False
-        if stat.S_IFMT(namesake.st_mode) != stat.S_IFMT(info.st_mode):
-            return False
-        return (stat.S_ISDIR(info.st_mode)
-                # A copy keeps the time of its original, so content is seldom read.
-                or info.st_size == namesake.st_size and abs(info.st_mtime - namesake.st_mtime) <= COARSEST_TIME
-                or changed(namesake, not old) and not changed(info, old)
-                or _starts_with(other / name, root / name))
-    going = {name: info for name, info in folders.items()
-             if not name or name.split('/')[0] != STATE_DIR and (name in made or goes(name, info))}
-    listed = {}
-    for name in files:
-        info = os.lstat(root / name)
-        if not name.startswith(f'{STATE_DIR}/') and (made.get(name) == _stamp(info) or goes(name, info)):
-            listed[name] = _stamp(info)
-    return going, listed
+
+    def delete_file(self, name: str, replaced: bool) -> bool:
+        path = self.root / name
+        try:
+            stamp = _stamp(os.lstat(path))
+            # The second look is for a change while the contents were compared.
+            if self.file_goes(name, stamp, replaced) and _stamp(os.lstat(path)) == stamp:
+                self.check_other()      # for each file too, since one folder can take long
+                return _remove(os.unlink, path)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            return False                # unreadable, so nothing tells whether it may go
+        return True
+
+    def file_goes(self, name: str, stamp: tuple, replaced: bool) -> bool:
+        crashed = self.made is None
+        if _is_kind(self.other / name, stat.S_IFLNK):
+            return False        # the user's, and it can lead to this very file
+        if name in self.data and (self.old or crashed):
+            # A file that changed since this deletion began is compared like any other.
+            if stamp == self.data[name] and (replaced or not self.old and _is_kind(self.other / name, stat.S_IFREG)):
+                return True
+        elif not crashed and self.made.get(name, (None, None))[0 if self.old else 1] == stamp:
+            return True
+        return _holds(self.other / name, self.root / name, cut_short=crashed and not self.old)
+
+    def folder_goes(self, name: str) -> bool:
+        return name in (self.made or ()) or _is_kind(self.other / name, stat.S_IFDIR)
 
 
 def _stamp(info: os.stat_result) -> tuple[int, int, int]:
+    """Equal only while nobody wrote to a file. Never compared by which is newer."""
     return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _starts_with(whole: Path, part: Path) -> bool:
-    """Whether whole holds the content of part. A copy cut short is the start of its original."""
+def _identity(folder: Path) -> tuple[int, int]:
+    info = os.stat(folder)
+    return info.st_dev, info.st_ino
+
+
+def _is_kind(path: Path, kind: int) -> bool:
+    try:
+        return stat.S_IFMT(os.lstat(path).st_mode) == kind
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _holds(whole: Path, part: Path, *, cut_short: bool) -> bool:
+    """Whether whole is another file with the content of part, or one that begins with it if part
+    may be cut short."""
+    try:
+        there, here = os.lstat(whole), os.lstat(part)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not stat.S_ISREG(there.st_mode) or not stat.S_ISREG(here.st_mode) or os.path.samestat(there, here):
+        return False
+    if there.st_size < here.st_size or there.st_size != here.st_size and not cut_short:
+        return False
     with whole.open('rb') as left, part.open('rb') as right:
-        while chunk := right.read(CHUNK):
+        while chunk := right.read(HEAD):
             if left.read(len(chunk)) != chunk:
                 return False
-    return True
+        return cut_short or not left.read(1)
 
 
-def _delete_listed(root: Path, folders: dict[str, os.stat_result], files: dict[str, tuple]) -> bool:
-    """Delete only what the check saw, so what arrives or changes meanwhile stays, and its folder with it.
-
-    folders begins with the root, which stays for its marker, and names parents first. False
-    when something could not be deleted.
-    """
-    inside = {}
-    for name in files:
-        inside.setdefault(name.rpartition('/')[0], []).append(name)
-    done = True
-    for folder, seen in reversed(folders.items()):
-        path = root / folder
-        try:
-            if not os.path.samestat(seen, os.stat(path)):
-                continue        # something else took its place, such as a link or a mount
-            for name in inside.get(folder, ()):
-                done = _remove(os.unlink, root / name, files[name]) and done
-            if folder and not os.listdir(path):
-                done = _remove(os.rmdir, path) and done
-            else:
-                system.sync_directory(path)
-        except (FileNotFoundError, NotADirectoryError):
-            pass                # the user removed it
-    return done
-
-
-def _remove(delete, path: Path, seen: tuple | None = None) -> bool:
-    """Delete one entry, a file only while it is as it was seen. False when that fails."""
+def _remove(delete, path: Path) -> bool:
+    """Delete one entry. False when that fails."""
     try:
-        # Not the last time: deleting one hard link of a file changes it for the others.
-        if seen and _stamp(os.lstat(path))[:2] != seen[:2]:
-            return True
         try:
             delete(path)
         except PermissionError:
@@ -826,8 +984,17 @@ def _empty_state(state: Path) -> bool:
 
 
 def _remove_folder(path: Path) -> None:
+    if is_link(path):
+        return      # Windows would remove a junction as if it were a folder
     try:
         path.rmdir()
         system.sync_directory(path.parent)
     except OSError:
         pass        # a mount point, or something the user put there since
+
+
+def _holds_anything(folder: Path) -> bool:
+    try:
+        return os.path.isdir(folder) and any(folder.iterdir())
+    except OSError:
+        return True     # it cannot be listed, so the user gets its name
