@@ -2389,6 +2389,28 @@ def test_the_window_undoes_a_move_a_crash_cut_short_before_it_opens_the_folder(q
         pass
 
 
+def test_the_window_names_the_folder_where_the_users_files_stayed(qt, crashed_move, request):
+    from scuffle import move
+    source, target = crashed_move
+    (target / 'notes.txt').write_text('put there while the copy ran')
+    window = request.getfixturevalue('window')
+    assert wait_for(qt, lambda: window.moving() is None and str(target) in window.client_page.banner.text.text())
+    assert [p.name for p in target.iterdir()] == ['notes.txt'] and not move.journal_path().exists()
+    assert 'Empty that folder' in window.client_page.banner.text.text()
+
+
+def test_the_window_names_what_is_left_of_a_move_once_another_installation_is_used(qt, crashed_move, request, tmp_path):
+    from scuffle import move
+    from scuffle.settings import Settings
+    source, target = crashed_move
+    third = source.rename(tmp_path / 'Third')
+    (third / move.MARKER).unlink()
+    Settings(root=str(third)).save()
+    window = request.getfixturevalue('window')
+    assert window.client_page.banner.text.text() == move.kept_words(str(target), str(target))
+    assert not window.moving() and not move.journal_path().exists()
+
+
 def offered(window, monkeypatch):
     """The notifications shown, as client, title and the keys of their buttons."""
     shown = []

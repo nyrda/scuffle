@@ -630,10 +630,13 @@ class DownloadManager:
                 result = move.move(self.library, task.destination, self.settings, progress=progress,
                                    cancelled=lambda: task.cancel_requested or self._stopping,
                                    has_jobs=lambda: any(j.status != DONE for j in self.jobs))
-        except Cancelled:
-            result = {'cancelled': True}
         except (LibraryError, OSError, ValueError, RuntimeError, sqlite3.Error) as failure:
-            status, error = FAILED, str(failure)
+            if isinstance(failure, Cancelled):
+                result = {'cancelled': True}
+            else:
+                status, error = FAILED, str(failure)
+            if getattr(failure, 'kept', ''):
+                result['kept'] = failure.kept
         with self._lock:
             task.status, task.error, task.speed, task.result = status, error, 0.0, result
             task.switched = task.switched or bool(result.get('moved'))

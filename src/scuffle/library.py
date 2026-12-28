@@ -80,20 +80,28 @@ def mount_points() -> list[Path]:
 KEPT_FOLDERS = {'wtf', 'interface', 'screenshots'}     # the user's settings, addons and pictures
 
 
+def force_delete(delete: Callable, name) -> None:
+    """Delete an entry that was refused before, after making it and its folder writable."""
+    for target in (os.path.dirname(name), name):
+        try:
+            mode = os.lstat(target).st_mode
+            writable = mode | stat.S_IWRITE | (stat.S_IEXEC if stat.S_ISDIR(mode) else 0)
+            # chmod would change what a link points to. A needless one would look like a change by
+            # the user, see move.py.
+            if not stat.S_ISLNK(mode) and writable != mode:
+                os.chmod(target, writable)
+        except OSError:
+            pass
+    delete(name)
+
+
 def remove_tree(path: Path) -> bool:
     """Delete a folder, making read-only entries writable first. False when something stays."""
     def retry(function, name, error):
         # Only a refused delete is retried. Anything else, such as an unreadable folder, stays.
         if function not in (os.unlink, os.rmdir, os.remove):
             raise error
-        for target in (os.path.dirname(name), name):
-            try:
-                mode = os.lstat(target).st_mode
-                if not stat.S_ISLNK(mode):      # chmod would change what the link points to
-                    os.chmod(target, mode | stat.S_IWRITE | stat.S_IEXEC)
-            except OSError:
-                pass
-        function(name)
+        force_delete(function, name)
     try:
         if not system.present(path):
             return True
