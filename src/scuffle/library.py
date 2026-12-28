@@ -86,8 +86,8 @@ def force_delete(delete: Callable, name) -> None:
         try:
             mode = os.lstat(target).st_mode
             writable = mode | stat.S_IWRITE | (stat.S_IEXEC if stat.S_ISDIR(mode) else 0)
-            # chmod would change what a link points to. A needless one would look like a change by
-            # the user, see move.py.
+            # chmod would change what a link points to, and a needless one looks like a change by
+            # the user to a move, see _stamp in move.py.
             if not stat.S_ISLNK(mode) and writable != mode:
                 os.chmod(target, writable)
         except OSError:

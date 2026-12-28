@@ -137,9 +137,10 @@ def test_a_copy_that_lost_bytes_on_the_new_drive_is_never_switched_to(installed,
             damaged.append(copied)
         fsync(handle)
     monkeypatch.setattr(move.os, 'fsync', flaky_drive)
-    with pytest.raises(LibraryError, match='differs from the original'):
+    with pytest.raises(LibraryError, match='differs from the original') as failure:
         move.move(Library(source), target, settings)
-    assert damaged and not target.exists()
+    # Nothing tells the damaged file from one the user wrote there meanwhile.
+    assert damaged and failure.value.kept == str(target) and list(tree(target)) == ['_retail_/Wow.exe']
     assert tree(source) == before and Settings.load().root == str(source)
     assert not move.journal_path().exists()
 
@@ -689,6 +690,8 @@ def test_a_running_move_deletes_only_what_is_as_it_copied_it(installed, tmp_path
     going = source if folder == 'old' else target
     changed, shortened = (going / name for name in ('_retail_/WTF/account.wtf', '_retail_/Wow.exe'))
     mine = {}
+    # Windows and FAT drives keep no time of the last change besides the one a program can set.
+    monkeypatch.setattr(move, '_stamp', lambda info: (info.st_size, info.st_mtime_ns))
 
     def edit(event):
         if event['stage'] == ('removing_old' if folder == 'old' else 'verifying'):
@@ -707,13 +710,14 @@ def test_a_running_move_deletes_only_what_is_as_it_copied_it(installed, tmp_path
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='Windows replaces no open file')
-def test_a_file_put_in_the_place_of_one_being_copied_stays(installed, tmp_path, monkeypatch):
+@pytest.mark.parametrize('name', ['_retail_/Wow.exe', 'Data/data/data.000'])
+def test_a_file_put_in_the_place_of_one_being_copied_stays(installed, tmp_path, monkeypatch, name):
     source, settings, builds = installed
     across_drives(monkeypatch, source)
     target = tmp_path / 'drive-b' / 'Games'
     target.parent.mkdir()
-    copied, mine = target / '_retail_/Wow.exe', tmp_path / 'mine'
-    mine.write_bytes(b'the program of the user')
+    copied, mine = target / name, tmp_path / 'mine'
+    mine.write_bytes(b'the file of the user')
 
     def cancelled():        # asked after every part of a file
         if copied.exists() and mine.exists():
@@ -721,7 +725,83 @@ def test_a_file_put_in_the_place_of_one_being_copied_stays(installed, tmp_path, 
         return False
     with pytest.raises(LibraryError, match='copy is incomplete'):
         move.move(Library(source), target, settings, cancelled=cancelled)
-    assert tree(target) == {'_retail_/Wow.exe': b'the program of the user'}
+    assert tree(target) == {name: b'the file of the user'}
+
+
+def test_a_file_written_to_while_it_is_copied_stays(installed, tmp_path, monkeypatch):
+    """The user restores a backup over the copy before Scuffle has closed the file."""
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    copied, copystat, mine = target / '_retail_/WTF/account.wtf', shutil.copystat, []
+
+    def restore(original, copy, **kwargs):      # right before Scuffle notes the times of its copy
+        copystat(original, copy, **kwargs)
+        if Path(copy) == copied:
+            mine.append(b'M' * copied.stat().st_size)
+            copied.write_bytes(mine[0])
+    monkeypatch.setattr(move.shutil, 'copystat', restore)
+    with pytest.raises(LibraryError, match='differs from the original') as failure:
+        move.move(Library(source), target, settings)
+    assert failure.value.kept == str(target) and tree(target) == {'_retail_/WTF/account.wtf': mine[0]}
+
+
+@pytest.mark.parametrize('lost', ['_retail_/WTF', 'Data'])
+def test_what_the_new_folder_loses_during_the_deletion_stays_in_the_old_one(installed, tmp_path, monkeypatch, lost):
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    for name in ('_retail_/WTF/b.wtf', '_retail_/WTF/c.wtf', 'Data/data/data.001', 'Data/data/data.002'):
+        (source / name).write_text(name)
+    unlink, left = os.unlink, []
+
+    def deleting(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if not left and Path(path).is_relative_to(source / lost):       # the first of them that goes
+            left.append(tree(source / lost))
+            shutil.rmtree(target / lost)
+    monkeypatch.setattr(move.os, 'unlink', deleting)
+    assert move.move(Library(source), target, settings)['kept'] == str(source)
+    assert left and left[0] and tree(source / lost) == left[0]
+
+
+@pytest.mark.parametrize('moment', ['before', 'during'])
+def test_a_new_installation_in_the_place_of_the_copy_stops_the_deletion(installed, tmp_path, monkeypatch, moment):
+    """The user replaces the new folder by an empty installation while the move still runs."""
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    unlink, left = os.unlink, []
+
+    def replace_copy():
+        left.append(tree(source))
+        shutil.rmtree(target)
+        Library(target).create()
+
+    def removing(event):
+        if event['stage'] == 'removing_old' and moment == 'before':
+            replace_copy()
+
+    def deleting(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if not left and Path(path).is_relative_to(source):
+            replace_copy()
+    monkeypatch.setattr(move.os, 'unlink', deleting)
+    result = move.move(Library(source), target, settings, progress=removing)
+    assert result['leftover'] == str(source) and tree(source) == left[0]
+    settings = Settings.load()
+    result = move.recover(settings)
+    left[0].pop(move.MARKER)
+    if moment == 'before':
+        # Nothing was deleted, so the old folder is used again.
+        assert result['recovered'] == 'undone' and settings.root == str(source)
+        assert complete(source, builds, tmp_path)
+    else:
+        assert result['kept'] == str(source) and (source / '_retail_/WTF/account.wtf').is_file()
+        assert not {name for name in left[0].keys() - tree(source).keys() if not name.startswith('.scuffle/')}
 
 
 @pytest.mark.parametrize('after', ['_retail_/WTF/account.wtf', '.build.info'])
@@ -864,6 +944,43 @@ def test_what_fails_after_the_switch_waits_for_the_next_start(installed, tmp_pat
     assert_moved(source, target, settings, builds, tmp_path)
 
 
+@pytest.mark.parametrize('held', ['marker', 'journal'])
+def test_a_rename_counts_as_done_while_its_record_is_held_open(installed, tmp_path, monkeypatch, held):
+    source, settings, builds = installed
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    unlink = Path.unlink
+
+    def held_unlink(path, *args, **kwargs):
+        if path == (target / move.MARKER if held == 'marker' else move.journal_path()):
+            raise PermissionError(errno.EACCES, 'open in another program', str(path))
+        unlink(path, *args, **kwargs)
+    with monkeypatch.context() as holding:
+        holding.setattr(Path, 'unlink', held_unlink)
+        assert move.move(Library(source), target, settings)['pending']
+        assert move.recover(settings)['pending'] and move.journal_path().exists()
+    assert settings.root == Settings.load().root == str(target) and not source.exists()
+    assert move.recover(settings)['recovered'] == 'finished'
+    assert_moved(source, target, settings, builds, tmp_path)
+
+
+def test_a_recovery_counts_as_done_while_the_marker_of_the_copy_is_held_open(scratch, monkeypatch):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, 'switched')
+    clear = move.clear_marker
+
+    def held(root):
+        if Path(root) == target:
+            raise PermissionError(errno.EACCES, 'open in another program', str(root))
+        clear(root)
+    with monkeypatch.context() as holding:
+        holding.setattr(move, 'clear_marker', held)
+        result = move.recover(Settings.load())
+        assert result['recovered'] == 'finished' and result['leftover'] and move.journal_path().exists()
+    settings = Settings.load()
+    assert not move.recover(settings)['leftover']
+    assert_moved(source, target, settings, builds, scratch)
+
+
 @pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
 @pytest.mark.parametrize('folder', ['old', 'new'])
 def test_nothing_is_deleted_through_a_link_to_a_folder_the_user_moved(scratch, monkeypatch, folder):
@@ -879,7 +996,7 @@ def test_nothing_is_deleted_through_a_link_to_a_folder_the_user_moved(scratch, m
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
-@pytest.mark.parametrize('moved', ['_retail_', '_retail_/INTERFACE', '.scuffle'])
+@pytest.mark.parametrize('moved', ['_retail_', '_retail_/WTF', '_retail_/INTERFACE', '.scuffle'])
 def test_a_folder_moved_away_and_linked_back_during_the_deletion_stays(installed, tmp_path, monkeypatch, moved):
     source, settings, builds = installed
     across_drives(monkeypatch, source)
@@ -887,6 +1004,7 @@ def test_a_folder_moved_away_and_linked_back_during_the_deletion_stays(installed
     target.parent.mkdir()
     (source / '_retail_/INTERFACE/Mod').mkdir()
     (source / '_retail_/INTERFACE/Mod/mod.lua').write_text('an addon')
+    (source / '_retail_/WTF/b.wtf').write_text('goes after account.wtf')
     unlink, elsewhere, before = os.unlink, tmp_path / 'elsewhere', []
 
     def deleting(path, *args, **kwargs):

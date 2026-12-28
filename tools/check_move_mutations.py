@@ -47,8 +47,11 @@ SHAPES = ('[{"product": "wowf"}]', '[["wowf"]]', '[{"folder": null}]')
 MADE_AGAIN = test('a_new_installation_at_a_place_of_a_dead_move_is_used')
 NO_RECORD = test('an_installation_opens_after_the_user_deleted_the_record_of_its_move')
 READ_ERROR = test('a_marker_that_fails_to_be_read_waits_for_the_next_start')
+HELD_OPEN = test('a_rename_counts_as_done_while_its_record_is_held_open')
 REPLACED = test('an_old_folder_replaced_by_a_link_to_the_new_one_during_the_deletion_stays')
 LINKED_FILE = test('a_file_the_new_folder_has_only_as_a_link_to_the_old_one_stays')
+LOSES = test('what_the_new_folder_loses_during_the_deletion_stays_in_the_old_one')
+MADE_MEANWHILE = test('a_new_installation_in_the_place_of_the_copy_stops_the_deletion')
 OTHER_ACCOUNT = test('a_start_of_another_account_leaves_a_folder_closed_while_it_moves')
 LATE_SAVE = test('a_setting_that_failed_after_it_was_written_names_the_old_folder_again')
 UI_MOVE = test('move_takes_the_installation_to_the_chosen_folder_and_the_window_follows', file='ui')
@@ -94,7 +97,7 @@ MUTATIONS = [
         replace(MOVE, '        if self.leads_back(folder):\n            return True\n', '')]),
     ('delete-the-users-files', [f'{NEW_FILES}[{ends}]' for ends in ('cancelled', 'incomplete', 'same_name')]
      + OLD_FILES + RUNNING + [AFTER_CRASH, PARTLY], [
-        replace(MOVE, 'if self.file_goes(name, stamp, replaced) and', 'if')]),
+        replace(MOVE, 'if self.file_goes(name, stamp) and', 'if')]),
     ('delete-what-only-this-folder-has', OLD_FILES + [AFTER_CRASH], [
         replace(MOVE, '    except (FileNotFoundError, NotADirectoryError):\n        return False\n    if not stat.S_ISREG',
                 '    except (FileNotFoundError, NotADirectoryError):\n        return True\n    if not stat.S_ISREG')]),
@@ -106,15 +109,15 @@ MUTATIONS = [
     ('keep-a-copy-cut-short', [AFTER_CRASH], [
         replace(MOVE, 'cut_short=crashed and not self.old', 'cut_short=False')]),
     ('ignore-what-changed-since-the-copy', RUNNING, [
-        replace(MOVE, "self.made.get(name, (None, None))[0 if self.old else 1] == stamp", 'name in self.made')]),
-    ('remember-a-file-of-the-user', [test('a_file_put_in_the_place_of_one_being_copied_stays')], [
+        replace(MOVE, 'return copied is not None and copied == (', 'return copied is not None and bool(')]),
+    ('remember-a-file-of-the-user', [test('a_file_put_in_the_place_of_one_being_copied_stays', '[Data/data/data.000]')], [
         replace(MOVE, 'if os.path.samestat(opened, copied):', 'if True:')]),
     ('delete-what-was-replaced-meanwhile', [test('a_file_replaced_while_it_is_compared_stays')], [
         replace(MOVE, ' and _stamp(os.lstat(path)) == stamp:', ':')]),
     ('compare-the-data-of-a-copy', [AFTER_CRASH], [
-        replace(MOVE, 'not self.old and _is_kind(self.other / name, stat.S_IFREG)', 'False')]),
+        replace(MOVE, 'or not self.old and _is_kind(self.other / name, stat.S_IFREG)', 'or False')]),
     ('delete-all-data-of-a-copy', [AFTER_CRASH], [
-        replace(MOVE, 'not self.old and _is_kind(self.other / name, stat.S_IFREG)', 'not self.old')]),
+        replace(MOVE, 'or not self.old and _is_kind(self.other / name, stat.S_IFREG)', 'or not self.old')]),
     ('delete-data-nothing-replaces', [f'{MADE_THERE}[deleting]', LINKS_IN], [
         replace(MOVE, "== 'Data' and self.other_has_game_data()", "== 'Data'"),
         replace(MOVE, '        if self.leads_back(folder):\n            return True\n', '')]),
@@ -127,18 +130,36 @@ MUTATIONS = [
         replace(MOVE, '            raise LibraryError(f\'{self.other} is no installation of its own any more.\')', '            pass')]),
     ('go-on-with-an-empty-mount-point', [f'{DISAPPEARS}[an_empty_folder-_retail_/WTF/account.wtf]'], [
         replace(MOVE, 'if not _is_kind(self.installation, stat.S_IFREG)', 'if not self.other.exists()'),
+        replace(MOVE, 'or self.marked and not _is_kind(self.other / MARKER, stat.S_IFREG)', 'or False'),
+        replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):'),
         replace(MOVE, '_identity(self.other), _identity(self.installation.parent)}', '_identity(self.other)}')]),
     ('go-on-with-a-linked-state', [f'{DISAPPEARS}[a_linked_state-{after}]'
                                    for after in ('_retail_/WTF/account.wtf', '.build.info')], [
         replace(MOVE, '_identity(self.other), _identity(self.installation.parent)}', '_identity(self.other)}')]),
     ('compare-a-file-with-itself', [REPLACED], [
         replace(MOVE, ' or os.path.samestat(there, here):', ':'),
-        replace(MOVE, 'elif not crashed and self.made', 'elif False and self.made'),
+        replace(MOVE, 'elif not crashed and self.as_copied', 'elif False and self.as_copied'),
         replace(MOVE, 'if device != self.device or is_link(self.root / part):', 'if False:')]),
     ('miss-a-mount-that-appears', [test('a_mount_that_appears_during_the_deletion_stops_it')], [
         replace(MOVE, '        self.check_other()\n        refuse_mounts(self.root)\n', '        self.check_other()\n')]),
     ('delete-what-a-file-links-to', [f'{LINKED_FILE}[{name}]' for name in ('_retail_/WTF/account.wtf', 'Data/data/data.001')], [
-        replace(MOVE, '        if _is_kind(self.other / name, stat.S_IFLNK):', '        if False:')]),
+        replace(MOVE, '        if _is_kind(self.other / name, stat.S_IFLNK):', '        if False:'),
+        replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):')]),
+    ('trust-a-copy-the-user-wrote-to', [test('a_file_written_to_while_it_is_copied_stays'), test(
+            'a_file_put_in_the_place_of_one_being_copied_stays', '[_retail_/Wow.exe]')], [
+        replace(MOVE, '            made[name] = written.digest()\n        except Cancelled:', '            made[name] = _digest(target / name)\n        except Cancelled:')]),
+    ('delete-the-original-of-a-lost-copy', [f'{LOSES}[_retail_/WTF]'], [
+        replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):')]),
+    ('look-for-game-data-only-once', [f'{LOSES}[Data]'], [
+        replace(MOVE, "        self.marked = ", "        self.had_data = self.other_has_game_data()\n        self.marked = "),
+        replace(MOVE, "== 'Data' and self.other_has_game_data()", "== 'Data' and self.had_data")]),
+    ('delete-for-an-installation-made-meanwhile', [f'{MADE_MEANWHILE}[{moment}]' for moment in ('before', 'during')], [
+        replace(MOVE, " or Library(source).exists() and not carries(target, record['token']):", ':'),
+        replace(MOVE, 'or self.marked and not _is_kind(self.other / MARKER, stat.S_IFREG)', 'or False')]),
+    ('begin-for-an-installation-made-meanwhile', [f'{MADE_MEANWHILE}[before]'], [
+        replace(MOVE, " or Library(source).exists() and not carries(target, record['token']):", ':')]),
+    ('go-on-for-an-installation-made-meanwhile', [f'{MADE_MEANWHILE}[during]'], [
+        replace(MOVE, 'or self.marked and not _is_kind(self.other / MARKER, stat.S_IFREG)', 'or False')]),
     ('wait-for-a-place-made-again', [f'{MADE_AGAIN}[{phase}]' for phase in ('copying', 'deleting')], [
         replace(MOVE, ' or carries(Path(settings.root), token):',
                 ' or any(same_place(settings.root, p) for p in (source, target)):')]),
@@ -150,7 +171,8 @@ MUTATIONS = [
     ('wait-for-a-pipe', [test('recovery_does_not_wait_for_a_pipe_in_the_place_of_a_marker')], [
         replace(MOVE, 'if is_link(path.parent) or not stat.S_ISREG(os.lstat(path).st_mode):', 'if is_link(path.parent):')]),
     ('look-again-only-for-each-folder', [f'{DISAPPEARS}[{now}-_retail_/WTF/account.wtf]' for now in ('gone', 'a_link')], [
-        replace(MOVE, '                self.check_other()      #', '                pass                    #')]),
+        replace(MOVE, '                self.check_other()\n                self.check_path(', '                self.check_path('),
+        replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):')]),
     ('look-no-more-before-the-state-goes', [f'{DISAPPEARS}[{now}-.build.info]' for now in ('gone', 'a_link')]
      + [f'{MOVED_AWAY}[.scuffle]'], [
         replace(MOVE, '        self.check(STATE_DIR)\n', '')]),
@@ -168,14 +190,19 @@ MUTATIONS = [
     ('forget-a-marker-that-cannot-be-read', [f'{FAILS_LATE}[unreadable]'], [
         replace(MOVE, '    except (FileNotFoundError, NotADirectoryError, ValueError):\n        return None\n    return record',
                 '    except (OSError, ValueError):\n        return None\n    return record')]),
-    ('fail-when-the-new-marker-stays', [f'{FAILS_LATE}[new_marker]'], [
+    ('fail-when-the-new-marker-stays', [f'{FAILS_LATE}[new_marker]',
+                                        test('a_recovery_counts_as_done_while_the_marker_of_the_copy_is_held_open')], [
         replace(MOVE, '    except OSError:\n        # Such as its marker', '    except LibraryError:\n        # Such as its marker')]),
+    ('fail-a-rename-whose-record-stays', [f'{HELD_OPEN}[{held}]' for held in ('marker', 'journal')], [
+        replace(MOVE, '    except OSError:\n        return False\n    return True', '    except LibraryError:\n        return False\n    return True')]),
+    ('follow-a-folder-moved-away-under-its-files', [f'{MOVED_AWAY}[_retail_/WTF]', f'{MOVED_AWAY}[_retail_]', REPLACED], [
+        replace(MOVE, "                self.check_path(name.rpartition('/')[0])\n", '')]),
     ('fail-when-the-journal-cannot-be-written', [f'{FAILS_LATE}[journal]'], [
         replace(MOVE, "        except OSError:\n            return str(source), ''\n        record", "        except LibraryError:\n            return str(source), ''\n        record")]),
     ('open-a-copy-the-journal-does-not-know', [f'{FAILS_LATE}[journal]'], [
-        replace(MOVE, "    if not leftover or record['phase'] == 'deleting' and not same_place(source, target):", '    if True:')]),
+        replace(MOVE, "    if not leftover or record['phase'] == 'deleting' and not same_place(source / STATE_DIR, target / STATE_DIR):", '    if True:')]),
     ('open-the-old-folder-through-a-link', [f'{DISAPPEARS}[a_link-.build.info]'], [
-        replace(MOVE, " and not same_place(source, target):", ':')]),
+        replace(MOVE, " and not same_place(source / STATE_DIR, target / STATE_DIR):", ':')]),
     ('delete-through-a-link', [f'{LINKED_BACK}[{folder}]' for folder in ('old', 'new')], [
         replace(MOVE, '    if is_link(root):\n        # The user', '    if False:\n        # The user')]),
     ('follow-a-folder-moved-away', [f'{MOVED_AWAY}[{moved}]' for moved in ('_retail_', '_retail_/INTERFACE', '.scuffle')], [
@@ -183,11 +210,11 @@ MUTATIONS = [
     ('miss-another-case', [test('the_same_folder_in_another_case_is_the_same_place')], [
         replace(MOVE, '        return os.path.samefile(a, b)       # macOS', '        return False       # macOS')]),
     ('forget-what-this-move-made', [RETRY], [
-        replace(MOVE, 'elif not crashed and self.made', 'elif False and self.made'),
+        replace(MOVE, 'elif not crashed and self.as_copied', 'elif False and self.as_copied'),
         replace(MOVE, 'name in (self.made or ()) or ', '')]),
     ('delete-what-arrives', [f'{ARRIVES}[old]', f'{ARRIVES}[new]'], [
-        replace(MOVE, '        if folder and not os.listdir(path) and (replaced or self.folder_goes(folder)):\n'
-                      '            done.append(_remove(os.rmdir, path))',
+        replace(MOVE, '        if folder and not os.listdir(path) and self.folder_goes(folder):\n'
+                      '            self.check_path(folder)\n            done.append(_remove(os.rmdir, path))',
                 '        if folder:\n            done.append(remove_tree(path))')]),
     ('delete-data-that-changes-meanwhile', [f'{ARRIVES}[old]'], [
         replace(MOVE, 'if stamp == self.data[name] and (', 'if (')]),

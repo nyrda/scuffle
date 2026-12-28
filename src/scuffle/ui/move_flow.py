@@ -117,6 +117,8 @@ class MoveFlow(Part):
         rest = f' {move.kept_words(result["kept"], task.destination)}' if result.get('kept') else ''
         if leftover:
             rest = f' The folder {leftover} could not be removed completely. Scuffle tries again on the next start.'
+        elif result.get('pending'):
+            rest = ' Another program holds a file open. Scuffle finishes the move on the next start.'
         if task.settle:
             if task.status == FAILED:
                 window.notify(f'An interrupted move of the installation folder could not be finished. {task.error}',

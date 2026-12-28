@@ -140,34 +140,37 @@ journal for the next start.
 
 The user, a game or an addon manager can use either folder while a copy runs
 and after a crash. So one rule decides in both folders what a deletion may
-take. A file goes only if the folder that stays holds its content, or if this
-running move copied it and it is unchanged since. For that the move remembers
-the size and times of the original from before it was read, and those of the
-copy from after it was written. They only show whether a file was touched. No
-rule asks which of two files is newer, because a restored backup, an unpacked
-archive or another clock makes that answer wrong. A folder goes when it is
-empty and the folder that stays has it too, or when the running move made it.
+take. A file goes only if the folder that stays holds its content, or if it
+still holds what this running move copied. For that the move remembers a hash
+of what it wrote to each file. An original stays all the same when its copy is
+gone by then. Times decide nothing, neither which of two files is newer nor
+whether one changed. A restored backup, an unpacked archive or another clock
+makes the first answer wrong, and Windows and FAT drives keep no time of a
+change that a program cannot set back. A folder goes when it is empty and the
+folder that stays has it too, or when the running move made it.
 
-After a crash that memory is gone and contents are compared. A file of the
-source must equal the one in the new folder. In an unfinished copy the
+After a crash that memory is gone and the two folders are compared. A file of
+the source must equal the one in the new folder. In an unfinished copy the
 beginning of the original is enough, since a crash cuts a file short. So a
 failed move can be tried again at once, while after a crash a copy whose
 original changed stays. An old version in the source stays too when the new
 folder changed since, because nothing tells it from a file of the user.
 
 `Data` is too large to compare. The source's `Data` goes whole, since the game
-writes there and the user does not, but only while the new folder has game
-data of its own and not a link to the old. A file that the folder that stays
-has only as a link never goes, since the link can lead to it. After a crash the unfinished copy's
-`Data` goes where the source has that name.
+writes there and the user does not, but only while the new folder has game data
+of its own and not a link to the old. When a running move is undone, the copy's
+`Data` goes where size and times are still those of the copy. After a crash it
+goes where the source has that name. A file that the folder that stays has only
+as a link never goes, since the link can lead to it.
 
 Each file is checked right before it goes, and folders go from the deepest up.
 What arrives meanwhile stays. The deletion also looks again, for each folder
-and before Scuffle's own state goes, whether the folder that stays is still an
-installation of its own and whether a link or a mount now leads out of the
-folder being deleted. If not, or if one does, it stops and keeps the journal. Whatever fails after the
-switch, such as a file or a marker that a virus scanner holds open, waits for
-the next start in the same way, and the move counts as done.
+and file and before Scuffle's own state goes, whether the folder that stays is
+still the same installation, which carries the marker of the move while this
+Scuffle runs, and whether a link or a mount now leads out of the folder being
+deleted. If not, or if one does, it stops and keeps the journal. Whatever fails
+after the switch, such as a file or a marker that a virus scanner holds open,
+waits for the next start in the same way, and the move counts as done.
 
 Whatever stays for good keeps its place, and the window names the folder. If
 it is the destination, the window also says that a new move needs it empty or
