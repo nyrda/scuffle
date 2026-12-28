@@ -435,16 +435,18 @@ it, and `damage` names the client and the file.
   client's `.flavor.info`.
 
 A damaged `uninstall.json` names no client that could be trusted, and files may
-be half moved. No client is hidden then, and `Library.locked` refuses, so nothing
-in the folder is deleted, written or updated. The queue opens without starting a
+be half moved. No client is hidden then, and `Library.locked` refuses, so
+nothing in the folder is deleted, written or updated, apart from the helper
+files SQLite makes when a database is read. The queue opens without starting a
 job by itself. The window says on every client's page where the file is and what
 to do by hand: move the trash away first, since it can hold the settings and the
 next operation without a record deletes it, then delete the file. The client can
 then be uninstalled or repaired like any other. Starting a game stays possible,
 since that takes no lock.
 
-A damaged `pending.json` counts as an update that has begun to replace files. The
-client is not playable until an update has finished.
+A damaged `pending.json`, also one without a phase Scuffle writes, counts as an
+update that has begun to replace files. The client is not playable until an update
+has finished, however often one is paused before that.
 
 ### Storing objects
 

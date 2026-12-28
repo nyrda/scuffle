@@ -1880,13 +1880,16 @@ def test_an_unfinished_update_leaves_the_installed_build_playable_until_it_repla
     assert library.playable("wowf") is playable
 
 
-def test_a_retry_of_an_interrupted_activation_is_never_playable(tmp_path):
-    from scuffle.library import Cancelled, atomic_json
+@pytest.mark.parametrize("record", [
+    '{"phase": "activating"}', "{}", '{"phase": null}', '{"phase": "act"}', '{"phase": "preparing", "replacing": "yes"}', '{"ph'])
+def test_a_retry_of_an_activation_that_was_or_may_have_been_interrupted_is_never_playable(tmp_path, record):
+    from scuffle.library import Cancelled
     root = tmp_path / "install"
     run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
     library = Library(root)
     # A crash while files were replaced, then a retry that pauses before it activates again.
-    atomic_json(library.client_dir("wowf") / "pending.json", {"phase": "activating"})
+    (library.client_dir("wowf") / "pending.json").write_text(record)
+    assert not library.playable("wowf")
     planning = []
     with pytest.raises(Cancelled):
         run_build(root, FixtureCDN(SyntheticBuild("0.0.1.2", changed=b"version two"), tmp_path / "second"),

@@ -77,13 +77,14 @@ class QueuePage(Page):
         buttons = [self.cards[code][key] for code in self.order for key in ('up', 'down', 'toggle', 'cancel')]
         return [self.close_button, self.pause_all_button, self.resume_all_button, self.limit, *buttons]
 
-    def show_jobs(self, jobs: list, labels: dict) -> None:
+    def show_jobs(self, jobs: list, labels: dict, repairs: frozenset | set = frozenset()) -> None:
+        """repairs are the clients whose failed job is followed by a repair, not by another try."""
         self.arrange([job.client for job in jobs])
         place = 0
         movable = [j for j in jobs if j.status in {QUEUED, PAUSED}]
         for job in jobs:
             place += job.status not in {RUNNING, PAUSED, FAILED} and not job.reconnecting
-            self.show_job(job, labels[job.client], place, movable)
+            self.show_job(job, labels[job.client], place, movable, 'Repair' if job.client in repairs else 'Try again')
         # Each only when it would change something.
         self.pause_all_button.setEnabled(any(j.status in {QUEUED, RUNNING} for j in jobs))
         self.resume_all_button.setEnabled(any(j.status == PAUSED for j in jobs))
@@ -114,7 +115,7 @@ class QueuePage(Page):
             if lost_focus:
                 self.close_button.setFocus()
 
-    def show_job(self, job, label: str, place: int, movable: list) -> None:
+    def show_job(self, job, label: str, place: int, movable: list, retry: str) -> None:
         """Fill a job's card. place is its number in line while it waits. movable are the jobs
         that can change places."""
         card = self.cards[job.client]
@@ -144,7 +145,6 @@ class QueuePage(Page):
         tone(card['bar'], 'attention' if job.status == PAUSED else '')
         # Paused and failed jobs both continue through resume. The manager picks the right kind.
         card['paused'] = job.status in {PAUSED, FAILED}
-        retry = 'Repair' if job.kind == 'verify' else 'Try again'
         card['toggle'].setText(retry if job.status == FAILED else 'Resume' if card['paused'] else 'Pause')
         card['cancel'].setText('Remove' if job.status == FAILED else 'Cancel')
         # A waiting job has nothing to pause. Cancel takes it out of the queue.

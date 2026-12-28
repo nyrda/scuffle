@@ -83,8 +83,13 @@ def usable_state(state: dict, code: str) -> bool:
     # None of these can be in a row Blizzard publishes or .build.info holds. The time is one a date can show.
     return (all(isinstance(text, str) and not re.search(r'[|\r\n\ud800-\udfff]', text) for text in texts)
             and all(isinstance(name, str) for name in files)
-            and all(isinstance(state.get(name, 0), int) and 0 <= state.get(name, 0) < limit
+            and all(type(state.get(name, 0)) is int and 0 <= state.get(name, 0) < limit
                     for name, limit in (('encoded_bytes', 1 << 63), ('updated_at_unix', 1 << 34))))
+
+
+def usable_pending(pending: dict) -> bool:
+    return (pending.get('phase') in ('preparing', 'downloading', 'activating')
+            and isinstance(pending.get('replacing', False), bool) and isinstance(pending.get('folder', ''), str))
 
 
 def usable_uninstall(record: dict) -> bool:
@@ -561,8 +566,7 @@ class Library:
         """The client's unfinished download or update. A damaged record counts as one that may have
         begun to replace files, so the client is not playable until a job finished it."""
         try:
-            return read_record(self.client_dir(code) / 'pending.json',
-                               lambda pending: isinstance(pending.get('folder', ''), str), '')
+            return read_record(self.client_dir(code) / 'pending.json', usable_pending, '')
         except DamagedRecord:
             return {'phase': 'activating'}
 

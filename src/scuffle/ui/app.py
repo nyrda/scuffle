@@ -807,7 +807,8 @@ class MainWindow(QMainWindow):
         failed = [j for j in self.downloads.jobs if j.status == FAILED]
         # A failure stays listed with its reason until it is retried or removed.
         jobs = jobs + failed
-        self.queue_page.show_jobs(jobs, {j.client: catalog.get(j.client).label for j in jobs})
+        self.queue_page.show_jobs(jobs, {j.client: catalog.get(j.client).label for j in jobs},
+                                  {j.client for j in failed if self.repairs(j.client, j)})
         if self.stack.currentWidget() is self.queue_page:
             self.update_tab_order()
         self.sync_timer()

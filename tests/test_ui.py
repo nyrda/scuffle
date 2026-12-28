@@ -3534,7 +3534,8 @@ def records(window, tmp_path, monkeypatch):
     from scuffle.library import Library, atomic_json
     from test_library import client_record
     monkeypatch.setattr(DownloadManager, '_run', lambda self: None)
-    monkeypatch.setattr(window.updates, 'check', lambda: None)
+    # Of every window, since the thread of a check can outlive the test and what protects the user's folders.
+    monkeypatch.setattr(type(window.updates), 'check', lambda self: None)
     library = Library(tmp_path / 'games')
     library.create()
     atomic_json(library.client_dir('wow') / 'state.json', client_record('wow', '_retail_', '12.0.5.66741'))
@@ -3564,6 +3565,7 @@ def test_a_client_with_a_damaged_record_says_so_and_repair_is_its_way_out(qt, wi
     assert page.banner.isVisible() and str(path) in page.banner.text.text()
     assert not page.banner.close_button.isVisible()             # it stays until it is repaired
     assert ('Region', 'Europe') in window.facts('wowf') and not window.can_change_install_folder()
+    assert window.move_flow.reason() == 'Repair Forever before moving the installation folder.'
     page.primary.click()
     job = window.downloads.job('wowf')
     assert job.kind == 'repair' and not page.banner.isVisible()
@@ -3573,7 +3575,7 @@ def test_a_client_with_a_damaged_record_says_so_and_repair_is_its_way_out(qt, wi
         job = window.downloads.enqueue('wowf', 'update')
         job.status, job.error = FAILED, records.damage('wowf')
         window.on_job(job)
-        assert page.primary.text() == 'Repair'
+        assert page.primary.text() == 'Repair' and window.queue_page.cards['wowf']['toggle'].text() == 'Repair'
         press()
         assert window.downloads.job('wowf').kind == 'repair'
     window.client_list.select('wow')
@@ -3603,6 +3605,7 @@ def test_the_window_opens_with_a_damaged_uninstall_record_and_says_where_it_is(q
             opened.refresh()
             assert opened.banner.isVisible() and str(records.uninstall_record) in opened.banner.text.text()
         assert not opened.downloads.jobs and records.uninstall_record.read_text() == text
+        assert 'unfinished uninstall is damaged' in opened.move_flow.reason()
         records.uninstall_record.unlink()
         opened.refresh()
         assert 'uninstall' not in opened.banner.text.text() or not opened.banner.isVisible()
