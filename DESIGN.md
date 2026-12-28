@@ -108,8 +108,8 @@ recovering at the same time.
   first, then every folder and file. Each file is synced, and `identity.json`
   goes last, so a partial copy is never taken for an installation. Locks and
   SQLite's `-shm` files are left out. The check compares the walk of both trees
-  and every size. It compares the store's records in `.scuffle` and the
-  published indexes whole, and both ends of every other file over 4 MB. The
+  and every size. It compares every file outside `Data` and the published
+  indexes whole, and both ends of the other files in `Data` over 4 MB. The
   copied store must then open and read back the newest object of each segment.
   Then the journal's phase becomes `switched` and the setting is saved. The
   phase becomes `deleting` and the source is deleted, its marker last. The

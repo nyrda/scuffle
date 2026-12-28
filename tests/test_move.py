@@ -616,6 +616,25 @@ def test_what_arrives_while_a_folder_is_deleted_stays(installed, tmp_path, monke
     assert not move.journal_path().exists() and complete(target if folder == 'old' else source, builds, tmp_path)
 
 
+def test_a_large_file_damaged_in_its_middle_is_noticed_before_the_switch(installed, tmp_path, monkeypatch):
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    name = '_retail_/Screenshots/raid.tga'
+    (source / name).parent.mkdir(exist_ok=True)
+    (source / name).write_bytes(bytes(6 << 20))
+
+    def damage(event):
+        if event['stage'] == 'verifying':
+            with (target / name).open('r+b') as copy:
+                copy.seek(3 << 20)
+                copy.write(b'?')
+    with pytest.raises(LibraryError, match='differs from the original'):
+        move.move(Library(source), target, settings, progress=damage)
+    assert (source / name).read_bytes() == bytes(6 << 20) and settings.root == str(source)
+
+
 def test_a_move_can_be_tried_again_at_once_after_the_old_folder_changed(installed, tmp_path, monkeypatch):
     """An addon manager updates while the copy runs. The copies of the old versions are not the user's."""
     source, settings, builds = installed
@@ -767,7 +786,7 @@ def test_what_the_new_folder_loses_during_the_deletion_stays_in_the_old_one(inst
     assert left and left[0] and tree(source / lost) == left[0]
 
 
-@pytest.mark.parametrize('moment', ['before', 'during'])
+@pytest.mark.parametrize('moment', ['before', 'between', 'during'])
 def test_a_new_installation_in_the_place_of_the_copy_stops_the_deletion(installed, tmp_path, monkeypatch, moment):
     """The user replaces the new folder by an empty installation while the move still runs."""
     source, settings, builds = installed
@@ -789,6 +808,13 @@ def test_a_new_installation_in_the_place_of_the_copy_stops_the_deletion(installe
         unlink(path, *args, **kwargs)
         if not left and Path(path).is_relative_to(source):
             replace_copy()
+    replace = os.replace
+
+    def recording(old, new):
+        replace(old, new)
+        if moment == 'between' and Path(new) == move.journal_path() and b'"deleting"' in Path(new).read_bytes():
+            replace_copy()
+    monkeypatch.setattr(move.os, 'replace', recording)
     monkeypatch.setattr(move.os, 'unlink', deleting)
     result = move.move(Library(source), target, settings, progress=removing)
     assert result['leftover'] == str(source) and tree(source) == left[0]
@@ -1087,6 +1113,28 @@ def test_a_folder_the_new_one_has_only_as_a_link_into_the_old_one_stays(scratch,
         only |= {f'{name}/{path}': content for path, content in tree(source / name).items()}
     result = move.recover(Settings.load())
     assert only and tree(source) == only and result['kept'] == str(source)
+
+
+@pytest.mark.parametrize('linked', ['_retail_/WTF', '_retail_'])
+@pytest.mark.skipif(sys.platform == 'win32', reason='needs links any user can make')
+def test_a_folder_of_the_new_one_replaced_by_a_link_into_the_old_one_stays(installed, tmp_path, monkeypatch, linked):
+    """The user does that while the files of that very folder are being deleted."""
+    source, settings, builds = installed
+    across_drives(monkeypatch, source)
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    (source / '_retail_/WTF/b.wtf').write_text('goes after account.wtf')
+    unlink, left = os.unlink, []
+
+    def deleting(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if Path(path) == source / '_retail_/WTF/account.wtf':
+            left.append(tree(source / linked))
+            os.rename(target / linked, tmp_path / 'away')
+            (target / linked).symlink_to(source / linked)
+    monkeypatch.setattr(move.os, 'unlink', deleting)
+    assert move.move(Library(source), target, settings)['kept'] == str(source)
+    assert left and left[0] and tree(source / linked) == left[0] == tree(target / linked)
 
 
 @pytest.mark.parametrize('now', ['old_leads_to_new', 'new_leads_to_old', 'new_lies_in_old'])

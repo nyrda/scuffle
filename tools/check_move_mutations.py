@@ -120,7 +120,8 @@ MUTATIONS = [
         replace(MOVE, 'or not self.old and _is_kind(self.other / name, stat.S_IFREG)', 'or not self.old')]),
     ('delete-data-nothing-replaces', [f'{MADE_THERE}[deleting]', LINKS_IN], [
         replace(MOVE, "== 'Data' and self.other_has_game_data()", "== 'Data'"),
-        replace(MOVE, '        if self.leads_back(folder):\n            return True\n', '')]),
+        replace(MOVE, '        if self.leads_back(folder):\n            return True\n', ''),
+        replace(MOVE, 'return self.leads_back(folder) or _remove(', 'return _remove(')]),
     ('delete-what-the-new-folder-links-to', [LINKS_IN], [
         replace(MOVE, '            return _identity(self.other / folder) in self.own', '            return False'),
         replace(MOVE, ' or os.path.samestat(there, here):', ':'),
@@ -147,7 +148,7 @@ MUTATIONS = [
         replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):')]),
     ('trust-a-copy-the-user-wrote-to', [test('a_file_written_to_while_it_is_copied_stays'), test(
             'a_file_put_in_the_place_of_one_being_copied_stays', '[_retail_/Wow.exe]')], [
-        replace(MOVE, '            made[name] = written.digest()\n        except Cancelled:', '            made[name] = _digest(target / name)\n        except Cancelled:')]),
+        replace(MOVE, 'made.setdefault(name, written.digest())', 'made.setdefault(name, _digest(target / name))')]),
     ('delete-the-original-of-a-lost-copy', [f'{LOSES}[_retail_/WTF]'], [
         replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):')]),
     ('look-for-game-data-only-once', [f'{LOSES}[Data]'], [
@@ -158,6 +159,13 @@ MUTATIONS = [
         replace(MOVE, 'or self.marked and not _is_kind(self.other / MARKER, stat.S_IFREG)', 'or False')]),
     ('begin-for-an-installation-made-meanwhile', [f'{MADE_MEANWHILE}[before]'], [
         replace(MOVE, " or Library(source).exists() and not carries(target, record['token']):", ':')]),
+    ('look-for-links-back-only-once', [test('a_folder_of_the_new_one_replaced_by_a_link_into_the_old_one_stays', f'[{linked}]')
+                                       for linked in ('_retail_/WTF', '_retail_')], [
+        replace(MOVE, 'return self.leads_back(folder) or _remove(', 'return _remove(')]),
+    ('begin-with-any-folder-found', [f'{MADE_MEANWHILE}[between]'], [
+        replace(MOVE, 'self.marked = old and made is not None or ', 'self.marked = ')]),
+    ('look-only-at-the-ends', [test('a_large_file_damaged_in_its_middle_is_noticed_before_the_switch')], [
+        replace(MOVE, "size <= WHOLE or not relative.startswith('Data/') or", 'size <= WHOLE or')]),
     ('go-on-for-an-installation-made-meanwhile', [f'{MADE_MEANWHILE}[during]'], [
         replace(MOVE, 'or self.marked and not _is_kind(self.other / MARKER, stat.S_IFREG)', 'or False')]),
     ('wait-for-a-place-made-again', [f'{MADE_AGAIN}[{phase}]' for phase in ('copying', 'deleting')], [
@@ -172,7 +180,8 @@ MUTATIONS = [
         replace(MOVE, 'if is_link(path.parent) or not stat.S_ISREG(os.lstat(path).st_mode):', 'if is_link(path.parent):')]),
     ('look-again-only-for-each-folder', [f'{DISAPPEARS}[{now}-_retail_/WTF/account.wtf]' for now in ('gone', 'a_link')], [
         replace(MOVE, '                self.check_other()\n                self.check_path(', '                self.check_path('),
-        replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):')]),
+        replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):'),
+        replace(MOVE, 'return self.leads_back(folder) or _remove(', 'return _remove(')]),
     ('look-no-more-before-the-state-goes', [f'{DISAPPEARS}[{now}-.build.info]' for now in ('gone', 'a_link')]
      + [f'{MOVED_AWAY}[.scuffle]'], [
         replace(MOVE, '        self.check(STATE_DIR)\n', '')]),
@@ -196,7 +205,7 @@ MUTATIONS = [
     ('fail-a-rename-whose-record-stays', [f'{HELD_OPEN}[{held}]' for held in ('marker', 'journal')], [
         replace(MOVE, '    except OSError:\n        return False\n    return True', '    except LibraryError:\n        return False\n    return True')]),
     ('follow-a-folder-moved-away-under-its-files', [f'{MOVED_AWAY}[_retail_/WTF]', f'{MOVED_AWAY}[_retail_]', REPLACED], [
-        replace(MOVE, "                self.check_path(name.rpartition('/')[0])\n", '')]),
+        replace(MOVE, "                self.check_path(folder)\n                return", '                return')]),
     ('fail-when-the-journal-cannot-be-written', [f'{FAILS_LATE}[journal]'], [
         replace(MOVE, "        except OSError:\n            return str(source), ''\n        record", "        except LibraryError:\n            return str(source), ''\n        record")]),
     ('open-a-copy-the-journal-does-not-know', [f'{FAILS_LATE}[journal]'], [
@@ -213,7 +222,7 @@ MUTATIONS = [
         replace(MOVE, 'elif not crashed and self.as_copied', 'elif False and self.as_copied'),
         replace(MOVE, 'name in (self.made or ()) or ', '')]),
     ('delete-what-arrives', [f'{ARRIVES}[old]', f'{ARRIVES}[new]'], [
-        replace(MOVE, '        if folder and not os.listdir(path) and self.folder_goes(folder):\n'
+        replace(MOVE, '        if folder and not os.listdir(path) and self.folder_goes(folder) and not self.leads_back(folder):\n'
                       '            self.check_path(folder)\n            done.append(_remove(os.rmdir, path))',
                 '        if folder:\n            done.append(remove_tree(path))')]),
     ('delete-data-that-changes-meanwhile', [f'{ARRIVES}[old]'], [

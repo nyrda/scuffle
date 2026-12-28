@@ -42,7 +42,7 @@ TRANSIENT = {f'{STATE_DIR}/library.lock', f'{STATE_DIR}/store.lock', MARKER}
 SPARE = 1 << 30           # room a copy leaves on the new drive, as an install does
 CHUNK = 8 << 20
 HEAD = 1 << 20            # the part of a large file compared at each end
-WHOLE = 4 << 20           # files up to this size are compared whole
+WHOLE = 4 << 20           # game data files up to this size are compared whole
 # What reading a damaged client state raises: it is no JSON, or JSON of another shape.
 MALFORMED = (ValueError, KeyError, TypeError, AttributeError)
 
@@ -502,7 +502,8 @@ def _copy(record: dict, folders: list[str], files: dict[str, int], made: dict, s
 
 def _copy_file(source: Path, target: Path, name: str, made: dict, advance) -> None:
     """Copy one file and remember in made what was written, also when it is cut short."""
-    written = hashlib.blake2b()
+    # Data is too large to read again for a deletion, so its times have to do.
+    written = None if name.startswith('Data/') else hashlib.blake2b()
     with (source / name).open('rb') as reader:
         writer = (target / name).open('xb')         # never over an existing file
         opened = os.fstat(writer.fileno())
@@ -510,23 +511,21 @@ def _copy_file(source: Path, target: Path, name: str, made: dict, advance) -> No
             with writer:
                 while chunk := reader.read(CHUNK):
                     writer.write(chunk)
-                    written.update(chunk)
+                    if written:
+                        written.update(chunk)
                     advance(len(chunk))
                 writer.flush()
                 os.fsync(writer.fileno())
             shutil.copystat(source / name, target / name, follow_symlinks=False)    # times and permissions, as before
-            made[name] = written.digest()
-        except Cancelled:
-            made[name] = written.digest()
-            raise
         except OSError:
             with suppress(OSError):         # a full drive can have taken a part of the last chunk
-                if _holds(source / name, target / name, cut_short=True):
+                if written and _holds(source / name, target / name, cut_short=True):
                     made[name] = _digest(target / name)
             raise
         finally:
-            if name.startswith('Data/'):    # too large to read again for a deletion
-                made.pop(name, None)
+            if written:
+                made.setdefault(name, written.digest())
+            else:
                 with suppress(OSError):
                     copied = os.lstat(target / name)
                     if os.path.samestat(opened, copied):    # not a file the user put in its place
@@ -534,7 +533,8 @@ def _copy_file(source: Path, target: Path, name: str, made: dict, advance) -> No
 
 
 def _verify(source: Path, target: Path, folders: list[str], files: dict[str, int], cancelled) -> None:
-    """Sizes everywhere, the store's records whole, and both ends of every large file."""
+    """Sizes everywhere, every file whole, but only both ends of a large one in Data. The store
+    checks its content itself."""
     if survey(source) != (folders, files):
         raise LibraryError('The installation folder changed while it was copied. Try again.')
     if survey(target) != (folders, files):
@@ -542,7 +542,7 @@ def _verify(source: Path, target: Path, folders: list[str], files: dict[str, int
     for relative, size in files.items():
         if cancelled():
             raise Cancelled('Cancelled')
-        whole = size <= WHOLE or relative.startswith(f'{STATE_DIR}/') or relative.endswith('.idx')
+        whole = size <= WHOLE or not relative.startswith('Data/') or relative.endswith('.idx')
         if not _same_bytes(source / relative, target / relative, size, whole):
             raise LibraryError(f'The copy of {relative} differs from the original. Check the new drive, then try again.')
     if (target / STATE_DIR / 'store.sqlite').is_file():
@@ -843,7 +843,8 @@ class _Deletion:
     def __init__(self, root: Path, other: Path, *, old: bool, made: dict | None):
         self.root, self.other, self.old, self.made = root, other, old, made
         self.installation = other / STATE_DIR / 'identity.json'
-        self.marked = _is_kind(other / MARKER, stat.S_IFREG)
+        # While the move runs, the copy carries its marker. After a crash it may be open already.
+        self.marked = old and made is not None or _is_kind(other / MARKER, stat.S_IFREG)
         names, files = survey(root)             # no links or mounts crept in since
         self.folders = ['', *(name for name in names if name.split('/')[0] != STATE_DIR)]     # parents first
         self.files: dict[str, list[str]] = {}
@@ -903,7 +904,7 @@ class _Deletion:
         path = self.root / folder
         # Not in one all(), which would stop at the first file that cannot be deleted.
         done = [self.delete_file(name) for name in self.files.get(folder, ())]
-        if folder and not os.listdir(path) and self.folder_goes(folder):
+        if folder and not os.listdir(path) and self.folder_goes(folder) and not self.leads_back(folder):
             self.check_path(folder)
             done.append(_remove(os.rmdir, path))
         else:
@@ -933,7 +934,7 @@ class _Deletion:
             return False
 
     def delete_file(self, name: str) -> bool:
-        path = self.root / name
+        path, folder = self.root / name, name.rpartition('/')[0]
         try:
             info = os.lstat(path)
             if not stat.S_ISREG(info.st_mode):
@@ -943,8 +944,8 @@ class _Deletion:
             if self.file_goes(name, stamp) and _stamp(os.lstat(path)) == stamp:
                 # For each file too, since one folder can take long.
                 self.check_other()
-                self.check_path(name.rpartition('/')[0])
-                return _remove(os.unlink, path)
+                self.check_path(folder)
+                return self.leads_back(folder) or _remove(os.unlink, path)
         except (FileNotFoundError, NotADirectoryError):
             pass
         except OSError:
