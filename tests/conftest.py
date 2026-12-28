@@ -161,12 +161,12 @@ def sign_in_site(no_network, monkeypatch):
 def unreadable(monkeypatch):
     """Make looking at a path, and at what lies in it, fail as on a drive that has gone bad."""
     @contextmanager
-    def fail(path):
+    def fail(path, failure=lambda name: OSError(errno.EIO, 'Input/output error', name)):
         path = os.path.realpath(path)
         def failing(original):
             def look(name, *args, **kwargs):
                 if isinstance(name, (str, os.PathLike)) and (os.fspath(name) + os.sep).startswith(path + os.sep):
-                    raise OSError(errno.EIO, 'Input/output error', os.fspath(name))
+                    raise failure(os.fspath(name))
                 return original(name, *args, **kwargs)
             return look
         with monkeypatch.context() as patch:

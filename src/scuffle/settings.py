@@ -244,7 +244,8 @@ class Settings:
     def failed_recently(self, code: str, version: str, now: float) -> bool:
         """Whether an automatic update to this version failed too recently to try it again by itself."""
         failure = self.auto_update_failures.get(code)
-        return bool(failure and failure['version'] == version and now - failure['at'] < RETRY_AFTER)
+        # A time in the future comes from a clock that was wrong, and would hold the update until then.
+        return bool(failure and failure['version'] == version and 0 <= now - failure['at'] < RETRY_AFTER)
 
     def listed(self, code: str) -> None:
         """Show a client in the list again."""

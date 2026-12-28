@@ -1387,13 +1387,30 @@ paused unless `resume_downloads` is enabled. Failures remain visible. Progress
 is read from the pending plan and stored-object inventory, never from saved UI
 counters. Missing or unreadable plans leave progress unknown until resume.
 
+A job or a move that meets an error Scuffle did not foresee, such as a client's
+`state.json` without a build, fails with a message like any other, and the queue
+goes on. So does one that finds that file cut short, and an automatic update after
+which the settings cannot be saved. A damaged client state does not keep the
+queue from opening either.
+
+Only the first install into a folder creates an installation. Once the queue has
+seen one there, a folder without it means that its drive is away, perhaps with
+its empty mount point left, and a new installation would fill another disk. Jobs
+then fail and ask the user to connect the drive, and the log keeps the error
+behind it. A folder the user may not read is no such case, and the job says so.
+After the user deleted the folder, a restart of Scuffle lets an install create it
+again.
+
 Waiting jobs can move up or down. Pause all and Resume all use the same queue
 lock as individual controls and worker transitions. A resume requested while a
-running transfer is stopping takes effect after it stops. `pause_while_playing`
+running transfer is stopping takes effect after it stops, and is saved at once.
+A check of an installation looks for a pause before each object and file, so it
+stops soon in a small one too. `pause_while_playing`
 holds new downloads too, and remembers which jobs it paused. User pauses and
-cancellations remove that ownership. The last game's exit resumes only the
-remaining owned jobs. Closing the window stops the queue before waiting for
-its active transfer.
+cancellations remove that ownership. A job resumed by hand runs during the game.
+An automatic update of the same client that comes later still waits. The last
+game's exit resumes only the remaining owned jobs. Closing the window stops the
+queue before waiting for its active transfer.
 
 Downloads settings accept a whole MB/s limit, with 0 for unlimited, and 1 to 64
 connections, applied when the next CDN client is created. Invalid numeric types
@@ -1417,7 +1434,8 @@ writes the new configurations to `Data/config`, then `.build.info`, then the
 client's state, in the order an update activates. A crash in between leaves
 `.build.info` ahead of the state. The download manager rewrites it from the
 installed states when it opens the folder, before its worker starts, without
-the network and whatever Blizzard publishes by then. It runs after the update
+the network and whatever Blizzard publishes by then. A damaged client state
+leaves the file as it is. The refresh runs after the update
 check has posted its answer, for the folder that check read, through
 `DownloadManager.refresh_published`, which takes the folder only between jobs
 and keeps the worker from starting one meanwhile. A busy queue, a pending
@@ -1448,7 +1466,8 @@ can skip a rule:
 - **Failures.** A failed automatic update writes its client, its version and
   the time to `auto_update_failures` under the queue lock, before anything can
   queue it again, and saves the settings right after. The same version is not
-  queued automatically for three hours. A newer version is. Each failure is one
+  queued automatically for three hours. A newer version is. A time in the future
+  comes from a clock that was wrong and counts as no failure. Each failure is one
   run that went from running to failed, so it is notified once by the existing
   failure notification, with the library's own message, such as the free space
   needed. **Try again** is an ordinary `enqueue` and is never held back.
@@ -1459,6 +1478,9 @@ can skip a rule:
   seconds, then 30, 60, 120 and 300, and every 300 from then on. Progress
   between two losses starts the waits over. Other downloads go first meanwhile.
   A download the user started still fails at once and offers **Try again**.
+- **No drive.** An automatic update that fails because the drive of the
+  installation is away says so once and is not written to `auto_update_failures`.
+  The first update check with the drive back queues it again.
 
 An automatic job is an ordinary `update` job with `automatic` set and the version
 it was queued for, both kept in `downloads.json`. It shares the queue's order,
@@ -1496,7 +1518,10 @@ Three checks keep it off the store:
   stores, it looks again at most every second. Right before it publishes the indexes it
   looks once more without that limit, through the updater's `may_publish`. A
   game found any of these ways holds it as `set_playing` would, and it stops as
-  a pause does. Everything it stored stays for the resume.
+  a pause does. Everything it stored stays for the resume. The same goes when
+  the updater itself refuses to replace the files of a client whose game started
+  since the last look. A manual update fails there and asks to close the game,
+  unless the user paused it meanwhile.
 - The cleanup after it refuses while any client runs, as before.
 
 A game can still start between two checks, so at most the object in flight is

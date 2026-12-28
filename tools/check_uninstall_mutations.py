@@ -152,8 +152,7 @@ MUTATIONS = [
     ('use-updater-for-uninstall', [WORKER], [
         replace(QUEUE, "        if job.kind == 'uninstall':\n            job.stage", '        if False:\n            job.stage')]),
     ('lose-database-errors', [test('downloads', 'worker_reports_database_errors')], [
-        replace(QUEUE, 'http.client.HTTPException,\n                    sqlite3.Error) as failure:',
-                'http.client.HTTPException) as failure:')]),
+        replace(QUEUE, 'http.client.HTTPException, sqlite3.Error)', 'http.client.HTTPException)')]),
     ('show-menu-for-uninstalled-client', [MENU + '[none]'], [
         replace(CLIENT_PAGE, 'self.folder_action, self.uninstall_action, self.menu_separator',
                 'self.folder_action, self.menu_separator')]),

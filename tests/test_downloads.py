@@ -1,6 +1,8 @@
 """Queue controls and restart recovery use private libraries and deterministic workers."""
+import errno
 import hashlib
 import json
+import logging
 import os
 import threading
 
@@ -651,3 +653,246 @@ def test_an_import_uses_the_source_clients_region_over_settings_region(managers,
     job = manager._next()
     manager._execute(job)
     assert seen == [('wow', 'us')]
+
+
+@pytest.fixture
+def working(tmp_path):
+    """Queues with their real worker, for an installation of Forever and a CDN with a newer build."""
+    from test_library import FixtureCDN, SyntheticBuild, run_build
+    root = tmp_path / 'games'
+    run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / 'first'))
+    update = FixtureCDN(SyntheticBuild('0.0.1.2', changed=b'version two'), tmp_path / 'update')
+    made = []
+
+    def create(folder=root, **kwargs):
+        manager = DownloadManager(Settings(root=str(folder), **kwargs), Library(folder),
+                                  client_factory=lambda code, region: update)
+        made.append(manager)
+        return manager
+
+    yield create
+    for manager in made:
+        manager.shutdown()
+        manager._worker.join(10)
+
+
+def ended(job):
+    from test_library import wait_until
+    wait_until(lambda: job.status in {DONE, FAILED, PAUSED})
+    return job.status
+
+
+def damage_state(library, code='wowf', *, without=None, text=None):
+    path = library.client_dir(code) / 'state.json'
+    if text is None:
+        text = json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != without})
+    path.write_bytes(text.encode('latin-1'))
+
+
+@pytest.mark.parametrize('damage, detail', [
+    ({'without': 'build_config'}, 'build_config'), ({'text': '{cut sho'}, 'line 1'), ({'text': '\xff'}, 'Error')])
+def test_a_job_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_goes_on(working, damage, detail):
+    from test_library import wait_until
+    manager = working()
+    damage_state(manager.library, **damage)
+    job = manager.enqueue('wowf', 'verify')
+    assert ended(job) == FAILED
+    assert 'may be damaged' in job.error and detail in job.error
+    wait_until(lambda: not manager.busy())
+    assert ended(manager.enqueue('wow', 'update')) == FAILED         # the next job has its turn
+    assert manager.job('wow').error == 'World of Warcraft is not installed'
+
+
+def test_a_move_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_goes_on(working, tmp_path):
+    from test_library import wait_until
+    manager = working()
+    damage_state(manager.library, without='folder')
+    task = manager.start_move(str(tmp_path / 'elsewhere'))
+    wait_until(lambda: not manager.busy())
+    assert task.status == FAILED and 'may be damaged' in task.error
+    assert ended(manager.enqueue('wow', 'update')) == FAILED
+
+
+@pytest.mark.parametrize('text', ['{}', '[]', 'null', '{"product": "wowf"}', '{cut sho'])
+def test_a_damaged_client_state_does_not_keep_the_queue_from_opening(working, text):
+    manager = working()
+    manager.shutdown()
+    damage_state(manager.library, text=text)
+    assert ended(working().enqueue('wow', 'update')) == FAILED       # it opens, and its worker works
+
+
+def test_settings_that_cannot_be_saved_after_an_automatic_update_do_not_end_the_queue(working):
+    manager = working(auto_update=True)
+    manager.settings.extra_clients.append('Not a code')      # saving raises more than a disk's OSError
+    assert ended(manager.enqueue_automatic('wowf', '0.0.1.2')) == DONE
+    assert ended(manager.enqueue('wow', 'update')) == FAILED         # the next job has its turn
+
+
+def start_game_after_the_last_object(manager, monkeypatch, seen=lambda: None):
+    """Forever starts after the last regular look, so only the updater's own look finds it."""
+    from scuffle import downloads, system
+    cdn, game, games = manager.client_factory('wowf', 'eu'), manager.library.executable('wowf'), []
+    def processes(*names):
+        if games:
+            seen()
+        return [(4242, str(game), str(game.parent))] if games else []
+    monkeypatch.setattr(system, 'running_executables', processes)
+    monkeypatch.setattr(downloads, 'GAME_CHECK', 60)
+    fetch = cdn.fetch_many
+    def start_after_the_last_object(*args, **kwargs):
+        yield from fetch(*args, **kwargs)
+        games.append('wowf')
+    monkeypatch.setattr(cdn, 'fetch_many', start_after_the_last_object)
+    return games
+
+
+@pytest.mark.parametrize('automatic', [True, False])
+def test_a_game_that_starts_right_before_its_files_are_replaced_holds_only_an_automatic_update(
+        working, monkeypatch, automatic):
+    manager = working(auto_update=True)
+    games = start_game_after_the_last_object(manager, monkeypatch)
+    job = manager.enqueue_automatic('wowf', '0.0.1.2') if automatic else manager.enqueue('wowf', 'update')
+    if not automatic:
+        assert ended(job) == FAILED and job.error == 'Close Forever before its files are replaced'
+        return
+    assert ended(job) == PAUSED and job.held
+    assert not manager.settings.auto_update_failures and manager.library.state('wowf')['version'] == '0.0.1.1'
+    games.clear()
+    manager.set_playing(False)              # what the window says once its scan finds no game
+    from test_library import wait_until
+    wait_until(lambda: job.status == DONE)
+    assert manager.library.state('wowf')['version'] == '0.0.1.2'
+
+
+@pytest.mark.parametrize('automatic', [True, False])
+def test_a_pause_while_the_updater_looks_for_the_game_is_a_pause_and_no_failure(working, monkeypatch, automatic):
+    manager = working(auto_update=True)
+    start_game_after_the_last_object(manager, monkeypatch, seen=lambda: manager.pause('wowf'))
+    job = manager.enqueue_automatic('wowf', '0.0.1.2') if automatic else manager.enqueue('wowf', 'update')
+    assert ended(job) == PAUSED, job.error
+    assert not job.held                     # the user's own pause, which no game's exit ends
+
+
+def test_a_job_resumed_by_hand_during_a_game_lets_no_later_automatic_update_past_it(managers):
+    manager = managers(auto_update=True)
+    manager.set_game_running(True)          # pause_while_playing holds every job
+    manager.set_playing(True)
+    manager.enqueue('wowf', 'verify')
+    job = manager.enqueue('wowf', 'verify')
+    assert manager._next() is job           # resumed by hand, it runs during the game
+    job.status, manager._current = DONE, None
+    update = manager.enqueue_automatic('wowf', '0.0.1.2')
+    assert update.status == PAUSED and update.held
+    manager.set_game_running(False)
+    manager.set_playing(False)
+    assert update.status == QUEUED and not update.held
+
+
+@pytest.mark.parametrize('mount_point', ['empty', 'missing'])
+def test_nothing_is_installed_into_the_mount_point_of_a_drive_that_went_away(working, tmp_path, mount_point):
+    manager = working(auto_update=True)
+    root, drive = manager.library.root, tmp_path / 'drive'
+    os.rename(root, drive)
+    if mount_point == 'empty':
+        root.mkdir()
+    install = manager.enqueue('wow', 'install')
+    assert ended(install) == FAILED and 'Connect its drive' in install.error
+    update = manager.enqueue_automatic('wowf', '0.0.1.2')
+    assert ended(update) == FAILED and 'Connect its drive' in update.error
+    assert not root.exists() if mount_point == 'missing' else not any(root.iterdir())
+    # The drive is back. The next check tries the update again at once.
+    if mount_point == 'empty':
+        root.rmdir()
+    os.rename(drive, root)
+    assert ended(manager.enqueue_automatic('wowf', '0.0.1.2')) == DONE
+
+
+def test_a_folder_the_queue_made_itself_is_not_made_again_but_reinstalling_in_it_works(working, tmp_path):
+    manager = working(tmp_path / 'new')
+    for kind in ('install', 'uninstall', 'install'):
+        job = manager.enqueue('wowf', kind)
+        assert ended(job) == DONE, job.error
+    os.rename(manager.library.root, tmp_path / 'drive')
+    assert ended(manager.enqueue('wow', 'install')) == FAILED
+    assert not manager.library.root.exists()
+
+
+def test_a_drive_that_came_back_after_the_queue_opened_counts_as_seen(working, tmp_path):
+    root, drive = tmp_path / 'games', tmp_path / 'drive'
+    os.rename(root, drive)
+    manager = working()
+    os.rename(drive, root)
+    manager.refresh_published('wowf', manager.client_factory('wowf', 'eu'))      # as every update check does
+    os.rename(root, drive)
+    root.mkdir()
+    install = manager.enqueue('wow', 'install')
+    assert ended(install) == FAILED and 'Connect its drive' in install.error
+    assert not any(root.iterdir())
+
+
+def not_ready(name):
+    """What Windows raises for a drive without its disk."""
+    failure = PermissionError(errno.EACCES, 'The device is not ready', name)
+    failure.winerror = 21
+    return failure
+
+
+@pytest.mark.parametrize('failure, away', [
+    (lambda name: PermissionError(errno.EACCES, 'Permission denied', name), False),
+    (lambda name: OSError(errno.EIO, 'Input/output error', name), True), (not_ready, True)])
+def test_only_a_missing_drive_asks_for_the_drive_and_the_log_keeps_the_reason(
+        working, unreadable, caplog, failure, away):
+    manager = working()
+    identity = manager.library.state_dir / 'identity.json'
+    def stop_answering(code, region):
+        raise failure(str(identity))
+    manager.client_factory = stop_answering         # from the middle of the job on
+    with caplog.at_level(logging.INFO, 'scuffle'), unreadable(identity, failure):
+        job = manager.enqueue('wowf', 'update')
+        assert ended(job) == FAILED
+    reason = failure('').strerror
+    assert ('Connect its drive' in job.error) == away and (reason in job.error) != away
+    assert reason in caplog.text
+
+
+def test_resuming_a_stopping_automatic_update_by_hand_is_saved_and_told_at_once(managers):
+    manager = managers(auto_update=True)
+    manager.library.create()
+    job = manager.enqueue_automatic('wow', '12.0.7.1')
+    assert manager._next() is job
+    manager.set_playing(True)                          # it stops, once its current object is stored
+    told = []
+    manager.listeners.append(told.append)
+    assert manager.enqueue('wow', 'update') is job
+    # Scuffle crashes here. The update is the user's own, which only another choice carries on.
+    restored = managers(auto_update=True).job('wow')
+    assert not restored.automatic and restored.status == PAUSED
+    assert told == [job] and not job.held
+
+
+@pytest.mark.parametrize('stage', ['objects', 'files'])
+def test_pausing_the_check_of_a_small_installation_stops_it(working, monkeypatch, stage):
+    from scuffle import library
+    from scuffle.ngdp.store import CascStore
+    manager, looked = working(), []
+    owner, name = (CascStore, 'verify') if stage == 'objects' else (library, 'md5_file')
+    look = getattr(owner, name)
+    def pause_at_the_first(*args):
+        looked.append(args)
+        if len(looked) == 1:
+            manager.pause('wowf')
+        return look(*args)
+    monkeypatch.setattr(owner, name, pause_at_the_first)
+    job = manager.enqueue('wowf', 'verify')
+    assert ended(job) == PAUSED and len(looked) == 1
+    manager.enqueue('wowf', 'verify')                  # Resume
+    from test_library import wait_until
+    wait_until(lambda: job.status in {DONE, FAILED})
+    assert job.status == DONE, job.error
+
+
+def test_a_failure_from_a_clock_that_was_ahead_does_not_hold_the_update_back(managers):
+    import time
+    manager = managers(auto_update=True)
+    manager.settings.auto_update_failures['wow'] = {'version': '12.0.7.1', 'at': int(time.time()) + 86400}
+    assert manager.enqueue_automatic('wow', '12.0.7.1')

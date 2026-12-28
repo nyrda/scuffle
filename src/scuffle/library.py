@@ -44,6 +44,10 @@ class Cancelled(LibraryError):
     pass
 
 
+class GameRunning(LibraryError):
+    """The client's own game runs, so its files cannot be replaced now."""
+
+
 def atomic_bytes(path: Path, value: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
@@ -991,7 +995,7 @@ class Updater:
         self.library.reject_symlinks()
         self.check_cancelled()
         if self.library.running(self.code):
-            raise LibraryError(f'Close {self.entry.label} before its files are replaced')
+            raise GameRunning(f'Close {self.entry.label} before its files are replaced')
         staging = self.client_dir / 'staging' / self.snapshot['build_config']
         if staging.is_symlink() or not staging.resolve().is_relative_to(self.root):
             raise LibraryError('The staging directory must stay inside this installation')
@@ -1099,7 +1103,10 @@ class Updater:
 
     def _verify(self, state: dict, plan: Plan, *, deep: bool) -> dict:
         count, bad = 0, []
+        # Asked before each object and file. It costs far less than reading one, and a small
+        # installation has too few of them to ask only now and then.
         for entry in plan.entries(physical=True):
+            self.check_cancelled()
             try:
                 if not self.store.has(entry.ekey):
                     raise StoreError('missing object')
@@ -1108,11 +1115,10 @@ class Updater:
             except (StoreError, KeyError, OSError) as error:
                 bad.append({'ekey': entry.ekey.hex(), 'error': str(error)})
             count += 1
-            if count % 4096 == 0:
-                self.check_cancelled()
             self.emit('verifying', done=count, errors=len(bad))
         game = self.root / state['folder']
         for relative, ck, ek, size in plan.db.execute('SELECT path,ckey,ekey,size FROM files'):
+            self.check_cancelled()
             path = contained(game, relative)
             if not path.is_file() or path.stat().st_size != size or md5_file(path) != ck:
                 bad.append({'path': relative, 'error': 'installed file checksum or size mismatch'})
