@@ -28,12 +28,13 @@ GAME_CHECK = 1.0      # seconds between the process checks of a running automati
 RECONNECT = (10, 30, 60, 120, 300)
 # What Scuffle and the system raise with a message that says what is wrong.
 EXPLAINED = (LibraryError, OSError, ValueError, RuntimeError, http.client.HTTPException, sqlite3.Error)
+UNEXPLAINED = (json.JSONDecodeError, UnicodeDecodeError, RecursionError)      # those of them only a programmer reads
 
 
 def failure_words(failure: Exception) -> str:
     """What the user reads about a failed job. Anything unforeseen, such as the KeyError of a
     damaged state.json, says only a name by itself, and a file that was cut short only a position."""
-    if isinstance(failure, EXPLAINED) and not isinstance(failure, (json.JSONDecodeError, UnicodeDecodeError)):
+    if isinstance(failure, EXPLAINED) and not isinstance(failure, UNEXPLAINED):
         return str(failure)
     return ('Something unexpected went wrong. A file in the installation folder may be damaged '
             f'({type(failure).__name__}: {failure}).')
@@ -153,7 +154,7 @@ class DownloadManager:
             if self.library.exists():
                 with self.library.locked():
                     self.library.settle_build_info()
-        except (LibraryError, OSError, *move.MALFORMED):
+        except Exception:
             pass            # a damaged client state too, which the client's own jobs report
 
     def _client(self, code: str, region: str) -> CDNClient:
@@ -568,6 +569,7 @@ class DownloadManager:
 
     def _run(self) -> None:
         while (job := self._next()) is not None:
+            self._opened = self._opened or self.library.exists()    # its drive may have come back
             if isinstance(job, MoveTask):
                 self._run_move(job)
                 memory.release()
@@ -722,11 +724,11 @@ class DownloadManager:
             # disk, so the lock below refuses a folder that was there before.
             if not self._opened:
                 self.library.create()
+                self._opened = True
         elif not state:
             raise LibraryError(f'{catalog.get(job.client).label} is not installed')
         cancelled = self._stops(job)
         with self.library.locked():
-            self._opened = True
             if self._game_holds(job):
                 raise Cancelled('A game is running')
             updater = Updater(self.library, job.client, self.client_factory(job.client, region),

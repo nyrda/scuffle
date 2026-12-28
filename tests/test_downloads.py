@@ -690,7 +690,8 @@ def damage_state(library, code='wowf', *, without=None, text=None):
 
 
 @pytest.mark.parametrize('damage, detail', [
-    ({'without': 'build_config'}, 'build_config'), ({'text': '{cut sho'}, 'line 1'), ({'text': '\xff'}, 'Error')])
+    ({'without': 'build_config'}, 'build_config'), ({'text': '{cut sho'}, 'line 1'), ({'text': '\xff'}, 'Error'),
+    pytest.param({'text': '[' * 200_000}, 'RecursionError', id='nested')])
 def test_a_job_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_goes_on(working, damage, detail):
     from test_library import wait_until
     manager = working()
@@ -713,7 +714,8 @@ def test_a_move_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_g
     assert ended(manager.enqueue('wow', 'update')) == FAILED
 
 
-@pytest.mark.parametrize('text', ['{}', '[]', 'null', '{"product": "wowf"}', '{cut sho'])
+@pytest.mark.parametrize('text', ['{}', '[]', 'null', '{"product": "wowf"}', '{cut sho',
+                                  pytest.param('[' * 200_000, id='nested')])
 def test_a_damaged_client_state_does_not_keep_the_queue_from_opening(working, text):
     manager = working()
     manager.shutdown()
@@ -728,9 +730,10 @@ def test_settings_that_cannot_be_saved_after_an_automatic_update_do_not_end_the_
     assert ended(manager.enqueue('wow', 'update')) == FAILED         # the next job has its turn
 
 
-def start_game_after_the_last_object(manager, monkeypatch, seen=lambda: None):
-    """Forever starts after the last regular look, so only the updater's own look finds it."""
-    from scuffle import downloads, system
+def start_game_late(manager, monkeypatch, seen=lambda: None, *, staging=False):
+    """Forever starts after the last regular look, so only the updater's own look finds it: after the
+    last object, or with staging while the new files are written beside the installed ones."""
+    from scuffle import downloads, library, system
     cdn, game, games = manager.client_factory('wowf', 'eu'), manager.library.executable('wowf'), []
     def processes(*names):
         if games:
@@ -738,6 +741,14 @@ def start_game_after_the_last_object(manager, monkeypatch, seen=lambda: None):
         return [(4242, str(game), str(game.parent))] if games else []
     monkeypatch.setattr(system, 'running_executables', processes)
     monkeypatch.setattr(downloads, 'GAME_CHECK', 60)
+    if staging:
+        decode = library.decode_blte
+        def start_with_the_first_file(source, destination, *args):
+            if 'staging' in destination.parts:
+                games.append('wowf')
+            return decode(source, destination, *args)
+        monkeypatch.setattr(library, 'decode_blte', start_with_the_first_file)
+        return games
     fetch = cdn.fetch_many
     def start_after_the_last_object(*args, **kwargs):
         yield from fetch(*args, **kwargs)
@@ -746,14 +757,17 @@ def start_game_after_the_last_object(manager, monkeypatch, seen=lambda: None):
     return games
 
 
+@pytest.mark.parametrize('staging', [False, True])
 @pytest.mark.parametrize('automatic', [True, False])
 def test_a_game_that_starts_right_before_its_files_are_replaced_holds_only_an_automatic_update(
-        working, monkeypatch, automatic):
+        working, monkeypatch, automatic, staging):
     manager = working(auto_update=True)
-    games = start_game_after_the_last_object(manager, monkeypatch)
+    games = start_game_late(manager, monkeypatch, staging=staging)
     job = manager.enqueue_automatic('wowf', '0.0.1.2') if automatic else manager.enqueue('wowf', 'update')
     if not automatic:
         assert ended(job) == FAILED and job.error == 'Close Forever before its files are replaced'
+        assert manager.library.state('wowf')['version'] == '0.0.1.1' and manager.library.playable('wowf')
+        assert not manager.activating('wowf')
         return
     assert ended(job) == PAUSED and job.held
     assert not manager.settings.auto_update_failures and manager.library.state('wowf')['version'] == '0.0.1.1'
@@ -767,7 +781,7 @@ def test_a_game_that_starts_right_before_its_files_are_replaced_holds_only_an_au
 @pytest.mark.parametrize('automatic', [True, False])
 def test_a_pause_while_the_updater_looks_for_the_game_is_a_pause_and_no_failure(working, monkeypatch, automatic):
     manager = working(auto_update=True)
-    start_game_after_the_last_object(manager, monkeypatch, seen=lambda: manager.pause('wowf'))
+    start_game_late(manager, monkeypatch, seen=lambda: manager.pause('wowf'))
     job = manager.enqueue_automatic('wowf', '0.0.1.2') if automatic else manager.enqueue('wowf', 'update')
     assert ended(job) == PAUSED, job.error
     assert not job.held                     # the user's own pause, which no game's exit ends
@@ -817,12 +831,36 @@ def test_a_folder_the_queue_made_itself_is_not_made_again_but_reinstalling_in_it
     assert not manager.library.root.exists()
 
 
-def test_a_drive_that_came_back_after_the_queue_opened_counts_as_seen(working, tmp_path):
+def test_an_installation_the_queue_made_counts_as_seen_even_when_the_job_then_cannot_take_it(
+        working, tmp_path, monkeypatch):
+    from scuffle.library import Library, LibraryError
+    manager = working(tmp_path / 'new')
+    def taken(library):
+        raise LibraryError('Another Scuffle operation is running')
+    with monkeypatch.context() as patch:
+        patch.setattr(Library, 'locked', taken)
+        assert ended(manager.enqueue('wowf', 'install')) == FAILED
+    os.rename(manager.library.root, tmp_path / 'drive')
+    install = manager.enqueue('wowf', 'install')
+    assert ended(install) == FAILED and 'Connect its drive' in install.error
+    assert not manager.library.root.exists()
+
+
+@pytest.mark.parametrize('seen_by', ['check', 'uninstall', 'move'])
+def test_a_drive_that_came_back_after_the_queue_opened_counts_as_seen(working, tmp_path, seen_by):
+    from test_library import wait_until
     root, drive = tmp_path / 'games', tmp_path / 'drive'
     os.rename(root, drive)
     manager = working()
     os.rename(drive, root)
-    manager.refresh_published('wowf', manager.client_factory('wowf', 'eu'))      # as every update check does
+    if seen_by == 'check':
+        manager.refresh_published('wowf', manager.client_factory('wowf', 'eu'))      # as every update check does
+    elif seen_by == 'uninstall':
+        assert ended(manager.enqueue('wowf', 'uninstall')) == DONE
+    else:
+        task = manager.start_move(str(root / 'inside'))         # which is refused
+        wait_until(lambda: not manager.busy())
+        assert task.status == FAILED
     os.rename(root, drive)
     root.mkdir()
     install = manager.enqueue('wow', 'install')
