@@ -87,9 +87,10 @@ def usable_state(state: dict, code: str) -> bool:
                     for name, limit in (('encoded_bytes', 1 << 63), ('updated_at_unix', 1 << 34))))
 
 
-def usable_pending(pending: dict) -> bool:
+def tells_progress(pending: dict) -> bool:
+    """Whether an update's record says how far it is in the words Scuffle writes."""
     return (pending.get('phase') in ('preparing', 'downloading', 'activating')
-            and isinstance(pending.get('replacing', False), bool) and isinstance(pending.get('folder', ''), str))
+            and isinstance(pending.get('replacing', False), bool))
 
 
 def usable_uninstall(record: dict) -> bool:
@@ -566,9 +567,13 @@ class Library:
         """The client's unfinished download or update. A damaged record counts as one that may have
         begun to replace files, so the client is not playable until a job finished it."""
         try:
-            return read_record(self.client_dir(code) / 'pending.json', usable_pending, '')
+            pending = read_record(self.client_dir(code) / 'pending.json',
+                                  lambda pending: isinstance(pending.get('folder', ''), str), '')
         except DamagedRecord:
             return {'phase': 'activating'}
+        if pending is None or tells_progress(pending):
+            return pending
+        return pending | {'phase': 'activating'}       # with its folder, which no other client may take
 
     def playable(self, code: str) -> bool:
         """Installed, and no update has begun to replace the installed build.
