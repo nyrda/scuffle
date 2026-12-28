@@ -570,16 +570,38 @@ def test_a_full_disk_ends_an_import_at_the_first_object_it_refuses(tmp_path, mon
     assert len(failed) == 1 and not client.metadata_keys and not client.fetched_keys
 
 
-@pytest.mark.skipif(not Path("/dev/full").exists(), reason="Needs a file that is always full")
-def test_a_full_disk_ends_an_import_at_a_manifest_that_does_not_fit_beside_the_store(tmp_path):
+def test_a_full_disk_ends_an_import_at_a_manifest_that_does_not_fit_beside_the_store(tmp_path, monkeypatch):
     build = SyntheticBuild()
     seed = seed_store(tmp_path / "seed", build)
     client = FixtureCDN(build, tmp_path / "cache")
     with updater_for(tmp_path / "fresh", client, seed_from=seed) as updater:
-        (updater.metadata / (build.encoding.ekey.hex() + ".blte")).symlink_to("/dev/full")
+        def full_disk(path, value):
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        monkeypatch.setattr("scuffle.library.atomic_bytes", full_disk)
         with pytest.raises(OSError, match="No space left"):
             updater.run()
     assert not client.metadata_keys and not client.fetched_keys
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_manifest_is_never_written_through_a_link(tmp_path, stored):
+    root, build = tmp_path / "install", SyntheticBuild()
+    seed = seed_store(tmp_path / "seed", build)
+    client = FixtureCDN(build, tmp_path / "cache")
+    if stored:
+        run_build(root, client, seed_from=seed)
+    (seed / "notes.txt").write_bytes(b"theirs")
+    with updater_for(root, client, seed_from=seed) as updater:
+        link = updater.metadata / (build.encoding.ekey.hex() + ".blte")
+        for path in (link, link.with_suffix(".decoded")):
+            path.unlink(missing_ok=True)
+        try:
+            link.symlink_to(seed / "notes.txt")
+        except OSError:
+            pytest.skip("Links cannot be made here")
+        updater.run()
+    assert (seed / "notes.txt").read_bytes() == b"theirs"
+    assert link.read_bytes() == build.encoding.encoded
 
 
 def test_a_manifest_cut_short_by_a_power_loss_is_extracted_again(tmp_path):

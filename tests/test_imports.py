@@ -244,9 +244,15 @@ def test_of_two_files_whose_names_differ_only_in_case_one_is_copied(tmp_path):
         (source / f'WTF/FILE{index}').write_bytes(b'upper')
     if len(os.listdir(source / 'WTF')) == 50:
         pytest.skip('This disk ignores case')
+    # A link is not copied, so it never stands in for the file of that name.
+    (source / 'Interface').mkdir()
+    for index in range(50):
+        (source / f'Interface/file{index}').symlink_to(source / f'WTF/file{index}')
+        (source / f'Interface/FILE{index}').write_bytes(b'upper')
     target.mkdir(parents=True)
     result = imports.copy_settings(source, target)
-    assert (result['copied'], result['kept'], len(os.listdir(target / 'WTF'))) == (50, 50, 50)
+    assert (result['copied'], result['kept'], result['skipped']) == (100, 50, 50)
+    assert len(os.listdir(target / 'WTF')) == len(os.listdir(target / 'Interface')) == 50
 
 
 def test_copying_settings_never_writes_through_a_link_in_the_target(tmp_path):

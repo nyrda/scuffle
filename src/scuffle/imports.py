@@ -521,7 +521,9 @@ def _settings_files(source_game: Path, target_game: Path, result: dict,
                     result['skipped'] += 1
             for file in files:
                 key = (relative / file).as_posix().lower()
-                if key in found:
+                if (current / file).is_symlink() or not (current / file).is_file():
+                    result['skipped'] += 1
+                elif key in found:
                     result['kept'] += 1     # the same name in another case. The first one is copied
                 else:
                     found[key] = current / file, destination
@@ -530,8 +532,6 @@ def _settings_files(source_game: Path, target_game: Path, result: dict,
 
 def _copy_one(origin: Path, destination: Path, expected: bytes | None) -> str:
     """Copy a file into a folder. One already there is replaced only while its content is expected."""
-    if origin.is_symlink() or not origin.is_file():
-        return 'skipped'
     existing = _child(destination, origin.name)
     if existing is not None:
         if existing.is_symlink() or not existing.is_file():

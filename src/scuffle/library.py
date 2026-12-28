@@ -741,7 +741,7 @@ class Updater:
         if self.store.has(key):
             # A kill or a power loss can cut the file short, so that it exists proves nothing.
             if not intact_blte(path, key):
-                self.store.extract_to(key, path)
+                atomic_bytes(path, self.store.read(key))
             return path
         if self.source:
             try:
@@ -752,7 +752,7 @@ class Updater:
                 # Outside, since a full disk would refuse the CDN's copy too.
                 self.check_cancelled()
                 self.store.put(key, encoded)
-                path.write_bytes(encoded)
+                atomic_bytes(path, encoded)     # replaces a link, which could lead into the source
                 return path
         path = self.client.get_object(key, size)
         # A manifest takes a while to arrive. A pause or a game that started meanwhile comes first.

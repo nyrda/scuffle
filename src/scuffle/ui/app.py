@@ -1382,6 +1382,8 @@ class MainWindow(QMainWindow):
             text += f" {count} {'file' if count == 1 else 'files'} already here {'was' if count == 1 else 'were'} kept."
         if result.get('failed'):
             text += f" {result['failed']} could not be copied: {result['error']}"
+        elif result.get('error'):
+            text += f" Something may be missing: {result['error']}"
         return text
 
     # Settings and diagnostics

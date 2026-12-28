@@ -351,6 +351,13 @@ def test_files_cannot_be_checked_while_the_game_runs(qt, window, tmp_path, monke
     assert window.status('wowf') == ('Running', 'active')
 
 
+def test_an_import_says_when_its_settings_may_be_incomplete():
+    from scuffle.ui import app as ui
+    # Such as a folder that could not be synced, or one that could not be made.
+    result = {'copied': 5, 'kept': 0, 'skipped': 0, 'failed': 0, 'error': 'Input/output error'}
+    assert ui.MainWindow.settings_copied(result).endswith('Something may be missing: Input/output error')
+
+
 def test_a_file_check_cannot_take_the_place_of_a_paused_import(qt, window, tmp_path, monkeypatch):
     from scuffle.downloads import PAUSED, Job
     window.settings.root = str(tmp_path / 'games')
