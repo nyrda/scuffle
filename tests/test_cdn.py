@@ -247,6 +247,44 @@ class CDNTests(unittest.TestCase):
             self.assertEqual(client.get_config(key).read_bytes(), good)
             self.assertEqual(len(seen), 1)
 
+    def test_clients_that_ask_for_the_same_at_the_same_time_do_not_disturb_each_other(self):
+        """The update check, the download queue and a game start each have a client of their own."""
+        count, config = 4, b"archives = " + b"12" * 16 + b"\n"
+        key = hashlib.md5(config).hexdigest()
+        routes = {f"/tpr/wow/config/{key[:2]}/{key[2:4]}/{key}": config}
+        together, fsync = threading.Barrier(count), os.fsync
+
+        def all_have_written(handle):       # so every client is between writing and renaming at once
+            fsync(handle)
+            try:
+                together.wait(5)
+            except threading.BrokenBarrierError:
+                pass
+        with server(routes) as (root, seen):
+            routes["/versions"] = (f"Region!STRING:0|BuildConfig!HEX:16|CDNConfig!HEX:16|KeyRing!HEX:16|BuildId!DEC:4|"
+                                   f"VersionsName!String:0|ProductConfig!HEX:16\neu|{key}|{key}||1|1.0|{key}\n").encode()
+            routes["/cdns"] = (f"Name!STRING:0|Path!STRING:0|Servers!STRING:0|ConfigPath!STRING:0\n"
+                               f"eu|tpr/wow|{root}/|tpr/configs/data\n").encode()
+            clients = [self.client(root, metadata_base=root) for _ in range(count)]
+            failures = []
+
+            def ask(client):
+                try:
+                    client.discover()
+                    self.assertEqual(client.get_config(key).read_bytes(), config)
+                except Exception as error:
+                    failures.append(error)
+            with mock.patch("scuffle.ngdp.cdn.os.fsync", all_have_written), \
+                    mock.patch("scuffle.ngdp.cdn.system.sync_directory"):
+                threads = [threading.Thread(target=ask, args=(client,)) for client in clients]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(30)
+            self.assertEqual(failures, [])
+            self.assertEqual(len(seen), 3 * count)      # nobody had to ask again
+        self.assertEqual([path.name for path in (self.cache / "configs").iterdir()], [key])
+
     def test_exact_ranges_and_ignored_huge_response(self):
         archive = "12" * 16
         path = f"/tpr/wow/data/12/12/{archive}"

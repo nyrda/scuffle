@@ -516,9 +516,6 @@ class CDNClient:
             _key(version[name])
         self.set_cdn(cdn)
         self.version, self.cdn = version, cdn
-        for name, data in (("versions", version_data), ("cdns", cdn_data)):
-            path = self.cache / f"{self.product}-{self.region}-{name}.psv"
-            self._atomic(path, data)
         return version, cdn
 
     # The probe used discovery(); keep that spelling available to callers.
@@ -609,14 +606,28 @@ class CDNClient:
             mirrors.sort(key=score)
         return [f"{root}/{kind}/{key[:2]}/{key[2:4]}/{key}{suffix}" for root in mirrors]
 
+    @staticmethod
+    def _own_part(path: Path) -> Path:
+        """A temporary name no other client uses. The download queue, the update check and a game
+        start each have a client of their own, and they can fetch the same file at the same time."""
+        return path.with_name(f".{path.name}.{secrets.token_hex(12)}.part")
+
     def _atomic(self, path: Path, data: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_name(path.name + ".part")
-        with part.open("wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(part, path)
+        part = self._own_part(path)
+        try:
+            with part.open("wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                os.replace(part, path)
+            except PermissionError:
+                # Windows replaces no file another client is reading, such as the one it just wrote.
+                if not path.is_file() or path.read_bytes() != data:
+                    raise
+        finally:
+            part.unlink(missing_ok=True)
         system.sync_directory(path.parent)
 
     def _download(self, urls: Iterable[str], path: Path, *, limit: int,
@@ -692,11 +703,16 @@ class CDNClient:
         self._ensure_cdn()
         urls = ([f"{root}/{key[:2]}/{key[2:4]}/{key}" for root in self.config_mirrors]
                 if product else self._urls(key, "config"))
-        def verify(path):
-            if hashlib.md5(path.read_bytes()).hexdigest() != key:
+        path = self.cache / "configs" / key
+        def is_whole(data):
+            return hashlib.md5(data).hexdigest() == key
+        def verify(data):
+            if not is_whole(data):
                 raise IntegrityError("Configuration MD5 does not match its key")
-        return self._download(urls, self.cache / "configs" / key,
-                              limit=4 * 1024 * 1024, validator=verify)
+        with self._locks[hash(path) % len(self._locks)]:
+            if not path.exists() or not is_whole(path.read_bytes()):
+                self._atomic(path, self._bytes(urls, 4 * 1024 * 1024, validator=verify))
+        return path
 
     def get_config(self, key: str) -> Path:
         return self._config(key, False)
