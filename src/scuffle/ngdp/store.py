@@ -724,6 +724,9 @@ class CascStore:
                     raise StoreError("a durable CASC segment is missing")
                 self._db.execute("DELETE FROM objects WHERE segment=?", (segment,))
                 self._db.execute("DELETE FROM segments WHERE segment=?", (segment,))
+                # Appends now start below the published end, when it lay in this segment.
+                end = self._db.execute("SELECT segment,tail_end FROM segments ORDER BY segment DESC LIMIT 1").fetchone() or (0, 0)
+                self._db.execute("UPDATE published SET segment=?,tail_end=? WHERE (segment,tail_end)>(?,?)", (*end, *end))
         self._db.commit()
 
     def has(self, ekey: bytes) -> bool:
@@ -975,7 +978,7 @@ class CascStore:
         shmem = self.data_dir / "shmem"
         if shmem.is_symlink():
             raise StoreError("shmem invalidation refuses a symlinked runtime map")
-        if shmem.exists():
+        if system.present(shmem):
             if not shmem.is_file():
                 raise StoreError("shmem runtime map is not a file")
             shmem.unlink()

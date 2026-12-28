@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / '.pytest_cache' / 'uninstall-mutations'
 LIB = 'src/scuffle/library.py'
 STORE = 'src/scuffle/ngdp/store.py'
+SYSTEM = 'src/scuffle/system.py'
 QUEUE = 'src/scuffle/downloads.py'
 APP = 'src/scuffle/ui/app.py'
 UPDATES = 'src/scuffle/ui/updates.py'
@@ -88,18 +89,29 @@ MUTATIONS = [
                                     test('library', 'refuses_a_game_folder_that_cannot_be_looked_at'),
                                     'tests/test_library.py::test_cleanup_stops_at_a_client_that_cannot_be_looked_at',
                                     'tests/test_library.py::test_preferences_that_cannot_be_looked_at_are_not_replaced'], [
-        replace(LIB, 'system.present(', 'os.path.exists(')]),
+        replace(SYSTEM, 'except (FileNotFoundError, NotADirectoryError):', 'except OSError:')]),
     ('look-into-folders-of-no-client', [
         'tests/test_library.py::test_a_folder_that_is_no_client_and_cannot_be_looked_at_stops_only_the_cleanup'], [
         replace(LIB, 'if wanted(client.name) and system.present(client / name)]', 'if system.present(client / name)]')]),
     ('take-a-broken-link-for-a-state', [
         'tests/test_library.py::test_a_client_state_that_is_a_broken_link_is_not_installed_and_stops_the_cleanup'], [
-        replace(LIB, 'if path.parent.name != self.uninstalling() and path.exists()]',
+        replace(LIB, 'if path.parent.name != self.uninstalling() and system.present(path, follow=True)]',
                 'if path.parent.name != self.uninstalling()]')]),
     ('clean-up-past-a-broken-link', [
         'tests/test_library.py::test_a_client_state_that_is_a_broken_link_is_not_installed_and_stops_the_cleanup'], [
         replace(LIB, "for state in self._client_files('state.json', catalog.is_product):\n            code = state.parent.name\n",
                 'for code in self.installed():\n')]),
+    ('take-an-unreadable-link-for-a-missing-client', [
+        'tests/test_library.py::test_a_linked_client_state_that_cannot_be_looked_at_is_no_missing_client'], [
+        replace(LIB, 'system.present(path, follow=True)]', 'path.exists()]')]),
+    ('leave-an-earlier-attempts-moves-unsynced', [test('library', 'syncs_what_an_attempt_that_stopped_had_moved')], [
+        replace(LIB, 'for folder in (backup, trash, self.clients_dir, self.root):', 'for folder in ():')]),
+    ('publish-past-an-unreadable-runtime-map', [
+        'tests/test_store.py::test_a_runtime_map_that_cannot_be_looked_at_stops_a_publish'], [
+        replace(STORE, 'if system.present(shmem):', 'if shmem.exists():')]),
+    ('leave-the-published-end-behind', [
+        'tests/test_store.py::test_the_published_end_never_lies_past_the_segments_that_are_left'], [
+        replace(STORE, 'WHERE (segment,tail_end)>(?,?)", (*end, *end))', 'WHERE 0 AND (segment,tail_end)>(?,?)", (*end, *end))')]),
     ('begin-an-update-check-that-cannot-run', [
         'tests/test_ui.py::test_an_update_check_that_cannot_read_the_folder_does_not_block_the_next'], [
         replace(UPDATES, 'for code in installed:', 'for code in library.installed():'),
@@ -119,7 +131,8 @@ MUTATIONS = [
         replace(STORE, 'synchronous=FULL")\n                try:\n                    self._db.execute("DELETE FROM segments',
                 'synchronous=NORMAL")\n                try:\n                    self._db.execute("DELETE FROM segments')]),
     ('hide-why-a-cleanup-failed', [STORE_TESTS + 'a_cleanup_that_cannot_forget_reports_why_and_can_run_again'], [
-        replace(STORE, '                except BaseException:\n                    self._db.rollback()\n                    raise\n', '')]),
+        replace(STORE, '                except BaseException:\n                    self._db.rollback()\n                    raise\n', ''),
+        replace(STORE, '\n        except BaseException:\n            self._db.rollback()\n            raise\n', '\n')]),
     ('stay-locked-after-a-power-loss',
      [STORE_TESTS + 'a_deleted_segment_whose_row_a_power_loss_brought_back_does_not_lock_the_store'], [
         replace(STORE, 'if durable and self._db.execute("SELECT 1 FROM objects WHERE segment=? LIMIT 1", (segment,)).fetchone():',

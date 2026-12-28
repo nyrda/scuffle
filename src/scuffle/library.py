@@ -263,7 +263,7 @@ class Library:
         # Any product code, since the catalog grows with what Blizzard publishes. A link that
         # leads nowhere is no state, as in state().
         return [path.parent.name for path in self._client_files('state.json', catalog.is_product)
-                if path.parent.name != self.uninstalling() and path.exists()]
+                if path.parent.name != self.uninstalling() and system.present(path, follow=True)]
 
     def _client_files(self, name: str, wanted=lambda code: True) -> list[Path]:
         """Every client's file of that name. A client that cannot be read raises, since cleanup
@@ -344,7 +344,7 @@ class Library:
         if system.present(game):
             try:
                 flavor = (game / '.flavor.info').read_bytes()
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
                 flavor = None       # such as a folder another program made
             if flavor != flavor_info(code):
                 raise LibraryError(f'{game} does not belong to {catalog.get(code).label}. Move that folder '
@@ -424,6 +424,11 @@ class Library:
             os.rename(client, trash / '.scuffle-client')
             system.sync_directory(trash)
             system.sync_directory(self.clients_dir)
+        # An earlier attempt can have stopped between a rename and its sync. Without the record
+        # nothing repeats them, so all of them have to be on the drive before it goes.
+        for folder in (backup, trash, self.clients_dir, self.root):
+            if system.present(folder):
+                system.sync_directory(folder)
         # The record already excludes this state from build.info and from readers.
         self.write_build_info()
         self.uninstall_record.unlink()

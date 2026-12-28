@@ -94,14 +94,15 @@ def _wait_for_lock(handle) -> None:
             continue
 
 
-def present(path: Path) -> bool:
+def present(path: Path, *, follow: bool = False) -> bool:
     """Whether anything is at path, also a broken link. Raises when the system cannot tell.
 
     Path.exists() answers False for an unreadable drive or folder too. Whoever deletes or
-    overwrites because something is absent has to ask here instead.
+    overwrites because something is absent has to ask here instead. With follow a link counts
+    as what it leads to, and a broken one as nothing.
     """
     try:
-        os.lstat(path)
+        os.stat(path, follow_symlinks=follow)
     except (FileNotFoundError, NotADirectoryError):
         return False
     return True

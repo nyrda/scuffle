@@ -9,6 +9,7 @@ import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sqlite3
 import struct
@@ -1343,6 +1344,22 @@ def test_a_client_state_that_is_a_broken_link_is_not_installed_and_stops_the_cle
     assert [row['Product'] for row in parse_psv((library.root / '.build.info').read_bytes())] == ['wowf']
 
 
+@pytest.mark.skipif(sys.platform == 'win32' or os.geteuid() == 0, reason='Needs folders this user cannot read')
+def test_a_linked_client_state_that_cannot_be_looked_at_is_no_missing_client(uninstall_pair, tmp_path):
+    library, _, _ = uninstall_pair
+    state, elsewhere = library.client_dir('wow') / 'state.json', tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    state.rename(elsewhere / 'state.json')
+    state.symlink_to(elsewhere / 'state.json')
+    assert library.installed() == ['wow', 'wowf']
+    elsewhere.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            library.installed()
+    finally:
+        elsewhere.chmod(0o700)
+
+
 def test_preferences_that_cannot_be_looked_at_are_not_replaced(tmp_path, unreadable):
     root = tmp_path / 'install'
     run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / 'first'))
@@ -1393,6 +1410,26 @@ def test_uninstall_syncs_both_folders_of_the_client_state_it_moves(uninstall_pai
     assert after[0].startswith('.scuffle-trash-') and after[1] == 'clients'
 
 
+def test_uninstall_syncs_what_an_attempt_that_stopped_had_moved(uninstall_pair, monkeypatch):
+    import scuffle.library as module
+    library, _, _ = uninstall_pair
+    rename, sync, synced = module.os.rename, module.system.sync_directory, []
+    def stop(source, target):
+        rename(source, target)
+        if Path(target).name == '.scuffle-client':
+            raise OSError('simulated crash')        # everything is moved, and the last move not yet synced
+    with monkeypatch.context() as patch, library.locked(), pytest.raises(OSError, match='simulated crash'):
+        patch.setattr(module.os, 'rename', stop)
+        library.uninstall('wowf')
+    monkeypatch.setattr(module.system, 'sync_directory',
+                        lambda path: (library.uninstall_record.exists() and synced.append(Path(path)), sync(path)))
+    trash, = library.root.glob('.scuffle-trash-*')
+    backup, = library.root.glob('Scuffle-backup-*')
+    with library.locked():
+        pass
+    assert {backup, trash, library.clients_dir, library.root} <= set(synced)
+
+
 @pytest.mark.parametrize('flavor', [False, True])
 def test_uninstall_recovery_leaves_a_folder_made_in_the_old_place_since(interrupted_uninstall, flavor):
     library, trash = interrupted_uninstall
@@ -1407,7 +1444,8 @@ def test_uninstall_recovery_leaves_a_folder_made_in_the_old_place_since(interrup
     assert not trash.exists() and not library.uninstall_record.exists() and library.installed() == ['wow']
 
 
-def test_uninstall_names_a_folder_that_is_not_the_clients_and_goes_on_without_it(uninstall_pair, monkeypatch):
+@pytest.mark.parametrize('made', ['folder', 'folder with a folder for its mark', 'file'])
+def test_uninstall_names_a_folder_that_is_not_the_clients_and_goes_on_without_it(uninstall_pair, monkeypatch, made):
     import scuffle.library as module
     library, _, _ = uninstall_pair
     def crash(*args):
@@ -1417,11 +1455,17 @@ def test_uninstall_names_a_folder_that_is_not_the_clients_and_goes_on_without_it
         with library.locked(), pytest.raises(OSError, match='simulated crash'):
             library.uninstall('wowf')
     game = library.root / '_forever_'
-    (game / '.flavor.info').unlink()
+    if made == 'file':
+        game.rename(library.root.parent / 'the game')
+        game.write_bytes(b'theirs')
+    else:
+        (game / '.flavor.info').unlink()
+    if made == 'folder with a folder for its mark':
+        (game / '.flavor.info').mkdir()
     with pytest.raises(UpdateError, match='_forever_ does not belong to Forever. Move that folder out'):
         with library.locked():
             pass
-    assert (game / 'Wow.exe').is_file()
+    assert game.read_bytes() == b'theirs' if made == 'file' else (game / 'Wow.exe').is_file()
     game.rename(library.root.parent / 'moved away')
     with library.locked():
         pass

@@ -918,6 +918,37 @@ def test_a_deleted_segment_whose_row_a_power_loss_brought_back_does_not_lock_the
         assert casc.verify_indexes()
 
 
+def test_the_published_end_never_lies_past_the_segments_that_are_left(mostly_dead_segment):
+    import sqlite3
+    root, _, _, _ = mostly_dead_segment
+    with sqlite3.connect(root / ".scuffle/store.sqlite") as db:
+        # The newest segment is gone, and nothing is recorded in it, as after the game emptied it.
+        newest, = db.execute("SELECT max(segment) FROM segments").fetchone()
+        db.execute("DELETE FROM objects WHERE segment=?", (newest,))
+    db.close()
+    (root / f"Data/data/data.{newest:03d}").unlink()
+    with CascStore(root) as casc:
+        casc.publish()
+    # Once more with the published end in the segment that is gone.
+    with sqlite3.connect(root / ".scuffle/store.sqlite") as db:
+        db.execute("INSERT INTO segments VALUES(?,100,100)", (newest,))
+        db.execute("UPDATE published SET segment=?,tail_end=100", (newest,))
+    db.close()
+    with CascStore(root) as casc:
+        casc.put(*blte(b"downloaded and not published yet"))
+        assert casc.verify_indexes()
+
+
+def test_a_runtime_map_that_cannot_be_looked_at_stops_a_publish(tmp_path, unreadable):
+    with CascStore(tmp_path) as casc:
+        casc.put(*blte(b"content"))
+        casc.publish()
+        shmem = tmp_path / "Data/data/shmem"
+        shmem.write_bytes(b"where the game last found everything")
+        with unreadable(shmem), pytest.raises(OSError, match="Input/output"):
+            casc.publish()
+
+
 def test_a_cleanup_that_stops_before_it_deletes_a_segment_leaves_the_store_whole(mostly_dead_segment, monkeypatch):
     root, needed, unneeded, live = mostly_dead_segment
     unlink = Path.unlink
