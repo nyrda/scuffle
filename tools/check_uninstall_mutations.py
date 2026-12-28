@@ -75,16 +75,16 @@ MUTATIONS = [
         # Remove the cooperating checks as a unit, including the pre-existing
         # lock check. Leaving a second guard would produce an equivalent mutant.
         replace(LIB, '        self.reject_symlinks()\n', ''),
+        replace(LIB, 'if self.state_dir.is_symlink() or self.uninstall_record.is_symlink():', 'if False:'),
         method(LIB, '_removal_path', '_removal_tree', '        return self.root / relative\n'),
         method(LIB, '_removal_tree', '_uninstall_folder', '        pass\n'),
         method(LIB, '_uninstall_folder', 'uninstall', '        return self.root / folder\n')]),
     ('skip-lock-recovery', [test('library', 'interruption_recovers_on_next_start')], [
         replace(LIB, 'if system.present(self.uninstall_record):', 'if False:')]),
     ('skip-startup-recovery', [test('library', 'restart_worker_finishes_journal_even_without_auto_resume')], [
-        replace(QUEUE, 'if (code := library.uninstalling()):', 'if False:')]),
+        replace(QUEUE, 'if (code := library.removing()):', 'if False:')]),
     ('recover-over-running-game', [test('library', 'recovery_refuses_a_game_started_after_the_crash')], [
-        replace(LIB, 'if any(self._executable_running(path) for path in game.iterdir()',
-                'if False and any(self._executable_running(path) for path in game.iterdir()')]),
+        replace(LIB, 'if self.runs_from(game):', 'if False:')]),
     ('take-unreadable-for-absent', [test('library', 'trash_stays_while_a_record_cannot_be_looked_at'),
                                     test('library', 'refuses_a_game_folder_that_cannot_be_looked_at'),
                                     'tests/test_library.py::test_cleanup_stops_at_a_client_that_cannot_be_looked_at',
@@ -95,15 +95,24 @@ MUTATIONS = [
         replace(LIB, 'if wanted(client.name) and system.present(client / name)]', 'if system.present(client / name)]')]),
     ('take-a-broken-link-for-a-state', [
         'tests/test_library.py::test_a_client_state_that_is_a_broken_link_is_not_installed_and_stops_the_cleanup'], [
-        replace(LIB, 'if path.parent.name != self.uninstalling() and system.present(path, follow=True)]',
-                'if path.parent.name != self.uninstalling()]')]),
+        replace(LIB, 'return [code for code in self._recorded() if self.state(code)]', 'return self._recorded()')]),
     ('clean-up-past-a-broken-link', [
         'tests/test_library.py::test_a_client_state_that_is_a_broken_link_is_not_installed_and_stops_the_cleanup'], [
         replace(LIB, "for state in self._client_files('state.json', catalog.is_product):\n            code = state.parent.name\n",
                 'for code in self.installed():\n')]),
     ('take-an-unreadable-link-for-a-missing-client', [
         'tests/test_library.py::test_a_linked_client_state_that_cannot_be_looked_at_is_no_missing_client'], [
-        replace(LIB, 'system.present(path, follow=True)]', 'path.exists()]')]),
+        replace(LIB, '    except FileNotFoundError:\n        return None\n    except (ValueError, RecursionError)',
+                '    except OSError:\n        return None\n    except (ValueError, RecursionError)')]),
+    ('take-a-damaged-uninstall-record-for-none', [
+        test('library', 'with_a_damaged_record_changes_nothing_until_the_user_settled_it')], [
+        replace(LIB, '        raise DamagedRecord(problem)', '        return None')]),
+    ('drop-the-row-of-a-damaged-client', [test('library', 'goes_on_beside_a_client_with_a_damaged_record')], [
+        replace(LIB, 'return build_info(states, [rows[code] for code in damaged if code in rows])',
+                'return build_info(states)')]),
+    ('trust-the-record-of-another-client', [test('library', 'removes_a_client_beside_one_with_a_damaged_record')], [
+        replace(LIB, 'for snapshot in (self.state(other.name), self.pending(other.name)):',
+                "for snapshot in (json.loads((other / 'state.json').read_text()), self.pending(other.name)):")]),
     ('leave-an-earlier-attempts-moves-unsynced', [test('library', 'syncs_what_an_attempt_that_stopped_had_moved')], [
         replace(LIB, 'for folder in (backup, trash, self.clients_dir, self.root):', 'for folder in ():')]),
     ('publish-past-an-unreadable-runtime-map', [
@@ -166,7 +175,7 @@ MUTATIONS = [
     ('skip-final-busy-check', [test('ui', 'confirmation_rechecks_if_client_starts')], [
         replace(APP, 'reason = self.uninstall_reason(page.code)', "reason = ''")]),
     ('skip-storage-refresh', [test('ui', 'completion_refreshes_storage_and_not_installed_notice')], [
-        replace(APP, "job.kind in {'install', 'update', 'uninstall'}", "job.kind in {'install', 'update'}")]),
+        replace(APP, "job.kind in {'install', 'update', 'repair', 'uninstall'}", "job.kind in {'install', 'update'}")]),
     ('lose-optional-client-notice', [test('ui', 'completion_refreshes_storage_and_not_installed_notice', '[wow_classic_era_ptr]')], [
         replace(APP, "client=job.client if job.client in self.client_list.rows else ''", 'client=job.client')]),
 ]

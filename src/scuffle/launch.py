@@ -334,7 +334,7 @@ class Launcher:
         entry = catalog.get(code)
         state = self.library.state(code)
         if state is None:
-            raise LaunchError(f'{entry.label} is not installed')
+            raise LaunchError(self.library.absence(code))
         if self.library.moving():
             raise LaunchError('The installation folder is being moved. Play once the move is done.')
         if not self.library.playable(code):

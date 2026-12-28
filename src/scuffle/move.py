@@ -43,8 +43,6 @@ SPARE = 1 << 30           # room a copy leaves on the new drive, as an install d
 CHUNK = 8 << 20
 HEAD = 1 << 20            # the part of a large file compared at each end
 WHOLE = 4 << 20           # game data files up to this size are compared whole
-# What reading a damaged client state raises: it is no JSON, or JSON of another shape.
-MALFORMED = (ValueError, KeyError, TypeError, AttributeError)
 
 
 def journal_path() -> Path:
@@ -138,6 +136,8 @@ def refuse_busy(library: Library, has_jobs: Callable[[], bool]) -> None:
         raise LibraryError('Wait until the uninstall has finished, then move the folder.')
     if has_jobs():
         raise LibraryError('Finish or remove every download before moving the installation folder.')
+    for code in library.damaged():
+        raise LibraryError(library.damage(code))        # whether its game runs is unknown
     processes = system.running_executables()
     for code in library.installed():
         if library.running(code, processes):
@@ -625,7 +625,7 @@ def _moved_by_another(root: Path) -> bool:
         return False            # the journal is gone, so no move goes on with it
     try:
         token, places = record['token'], [Path(record[key]) for key in ('source', 'destination')]
-    except MALFORMED:
+    except (KeyError, TypeError):
         return False            # damaged, so no move goes on with it
     for place in places:
         try:
@@ -803,7 +803,7 @@ def _delete_marked(record: dict, *, old: bool, made: dict | None) -> tuple[str, 
             if not _Deletion(root, other, old=old, made=made).run():
                 return str(root), ''
             clear_marker(root)
-    except (LibraryError, OSError, *MALFORMED):
+    except (LibraryError, OSError):
         return str(root), ''
     _remove_folder(root / STATE_DIR)
     if old or record['created']:
@@ -814,15 +814,9 @@ def _delete_marked(record: dict, *, old: bool, made: dict | None) -> tuple[str, 
 def _in_use(root: Path, old: bool) -> bool:
     """Whether a game runs from a folder that is about to be deleted."""
     library = Library(root)
-    for code in library.installed():
-        try:
-            if library.running(code):
-                return True
-        except MALFORMED:
-            if old:
-                raise
-            # Cut short or damaged in the copy, which was never an installation.
-    return False
+    if old and library.damaged():
+        return True         # its game may run. The copy was never an installation, so there it says nothing
+    return any(library.running(code) for code in library.installed())
 
 
 class _Deletion:

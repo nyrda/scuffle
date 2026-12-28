@@ -39,8 +39,8 @@ def write(path: Path, text: str) -> Path:
 def installed_library(root: Path, version='11.2.5.64253') -> Library:
     library = Library(root)
     library.create()
-    write(library.client_dir('wow') / 'state.json', json.dumps(
-        {'version': version, 'region': 'eu', 'locale': 'enUS', 'folder': '_retail_'}))
+    from test_library import client_record
+    write(library.client_dir('wow') / 'state.json', json.dumps(client_record('wow', '_retail_', version)))
     return library
 
 
@@ -172,11 +172,18 @@ def test_a_report_comes_together_when_its_sources_are_missing_or_broken(home):
 
     text = diagnostics.report(settings, library, [])
 
-    assert 'Clients\n  Not available (JSONDecodeError)\n' in text
+    assert 'Clients\n  World of Warcraft (wow): damaged record\n' in text
     assert 'Downloads\n  None\n' in text and 'Battle.net: not signed in' in text
     if not system.WINDOWS:
         assert 'Proton: GE-Proton9-1, chosen, missing at ~/gone/GE-Proton9-1' in text
         assert 'umu-run: not found' in text and 'No log yet.' in text
+
+
+def test_the_report_tells_of_a_damaged_uninstall_record(home):
+    library = installed_library(home / 'Games/Scuffle')
+    library.uninstall_record.write_text('{"code": "wo')
+    text = diagnostics.report(Settings(), library, [])
+    assert 'World of Warcraft (wow): 11.2.5.64253' in text and 'unfinished uninstall with a damaged record' in text
 
 
 def test_on_windows_the_report_leaves_out_the_linux_runtime(home, monkeypatch):

@@ -289,6 +289,7 @@ def main(output: Path) -> None:
         time.sleep(0.02)
     shot('10b-folder')
     move_states(window, shot, application)
+    damaged_states(window, shot)
     window.show_client_page()
     window.settings.show_other_clients = True
     window.settings.extra_clients = ['wow_classic_era_ptr', 'wowlivetest']
@@ -569,6 +570,21 @@ def fake_installed(window, code: str) -> None:
     state = window.library.state
     window.library.state = lambda c: ({'version': '12.0.5.66741', 'region': 'eu', 'locale': 'enUS',
                                        'folder': '_retail_'} if c == code else state(c))
+
+
+def damaged_states(window, shot) -> None:
+    """A client whose record is damaged, and an unfinished uninstall whose record is."""
+    window.client_list.select('wowf')
+    record = window.library.client_dir('wowf') / 'state.json'
+    record.parent.mkdir(parents=True)
+    record.write_text('{"product": "wowf"}')
+    shot('24-damaged-client')
+    record.unlink()
+    window.client_list.select('wow')
+    window.library.uninstall_record.write_text('{"code": "wo')
+    shot('24b-damaged-uninstall-record')
+    window.library.uninstall_record.unlink()
+    window.refresh()
 
 
 def tray_menu(window, application, output: Path) -> None:

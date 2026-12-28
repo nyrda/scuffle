@@ -82,6 +82,8 @@ class StartRequests(Part):
             pass                            # already starting, and its waiter waits for it
         elif window.library.running(code):
             window.games.saw(code)          # before the scan sees it, so a waiter waits
+        elif window.library.damage(code):
+            window.present(code)            # its page says what is wrong and repairs it
         elif not window.library.state(code):
             window.notify(f'{label} is not installed. Install it to start it from a shortcut.', 'info', client=code)
         elif job and job.status == FAILED:

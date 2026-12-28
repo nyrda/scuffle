@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import uuid
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from . import catalog, system
 from .ngdp.cdn import CDNClient, CDNError, TransferCancelled
@@ -46,6 +46,51 @@ class Cancelled(LibraryError):
 
 class GameRunning(LibraryError):
     """The client's own game runs, so its files cannot be replaced now."""
+
+
+class DamagedRecord(LibraryError):
+    """A record of the installation is cut short or is something else. One that cannot be read raises OSError."""
+
+
+def read_record(path: Path, usable: Callable[[dict], bool], problem: str) -> dict | None:
+    """A record of the installation, or None without one. Raises DamagedRecord with problem
+    for one that lacks what Scuffle reads from it, so nothing else has to look again."""
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (ValueError, RecursionError):
+        record = None
+    if not isinstance(record, dict) or not usable(record):
+        raise DamagedRecord(problem)
+    return record
+
+
+def _has_texts(record, *names: str) -> bool:
+    return isinstance(record, dict) and all(isinstance(record.get(name), str) and record[name] for name in names)
+
+
+def usable_state(state: dict, code: str) -> bool:
+    """Whether a record holds what Scuffle reads from the state of the client code. No stricter than
+    what an install writes: Blizzard's rows can have an empty column, such as Hosts beside Servers."""
+    version, cdn, files = state.get('version_record'), state.get('cdn_record'), state.get('managed_files', [])
+    needed = ('region', 'locale', 'folder', 'build_config', 'cdn_config')
+    if not (state.get('product') == code and _has_texts(state, *needed) and _has_texts(version, 'BuildConfig', 'CDNConfig')
+            and isinstance(cdn, dict) and isinstance(files, list)):
+        return False
+    texts = [*(state[name] for name in needed), state.get('version'), state.get('keyring') or '',
+             version.get('VersionsName'), cdn.get('Path'), cdn.get('Hosts'), *version.values(), *cdn.values()]
+    # None of these can be in a row Blizzard publishes or .build.info holds. The time is one a date can show.
+    return (all(isinstance(text, str) and not re.search(r'[|\r\n\ud800-\udfff]', text) for text in texts)
+            and all(isinstance(name, str) for name in files)
+            and all(isinstance(state.get(name, 0), int) and 0 <= state.get(name, 0) < limit
+                    for name, limit in (('encoded_bytes', 1 << 63), ('updated_at_unix', 1 << 34))))
+
+
+def usable_uninstall(record: dict) -> bool:
+    return (_has_texts(record, 'code', 'folder', 'token') and catalog.is_product(record['code'])
+            and re.fullmatch('[0-9a-f]{32}', record['token']) is not None
+            and isinstance(record.get('keep_settings'), bool))
 
 
 def atomic_bytes(path: Path, value: bytes) -> None:
@@ -186,8 +231,9 @@ def describes(signature: str | None, state: dict) -> bool:
                                              for name in ('build_config', 'region', 'locale'))
 
 
-def build_info(states: list[dict]) -> bytes:
-    rows = [build_info_row(state) for state in sorted(states, key=lambda s: s['product'])]
+def build_info(states: list[dict], kept: Iterable[list[str]] = ()) -> bytes:
+    """The table of installed clients. kept are rows to carry over as they are."""
+    rows = sorted([*map(build_info_row, states), *kept], key=lambda row: row[-1])
     return ('\n'.join('|'.join(row) for row in [BUILD_INFO_COLUMNS, *rows]) + '\n').encode()
 
 
@@ -263,19 +309,49 @@ class Library:
         catalog.get(code)
         return self.clients_dir / code
 
-    def state(self, code: str) -> dict | None:
-        if self.uninstalling() == code:
+    # A client whose record is damaged is neither installed nor absent. It has no state and is not in
+    # installed(), so nothing reads the record. damaged() lists it, and whatever would delete or
+    # overwrite something of a client that is gone asks for it.
+
+    def _read_state(self, code: str) -> dict | None:
+        path = self.client_dir(code) / 'state.json'
+        if self.removing() == code:
             return None
+        return read_record(path, lambda state: usable_state(state, code),
+                           f'Scuffle\'s record of {catalog.get(code).label} is damaged: {path}. '
+                           'Repair the client or install it again to write a new one. Your settings and addons stay. '
+                           'If that is not possible, such as for a client Blizzard no longer offers, delete the folder '
+                           'that file is in. Scuffle then forgets the client and leaves its game folder as it is.')
+
+    def state(self, code: str) -> dict | None:
+        """The record of an installed client. None for a damaged one too, see damage()."""
         try:
-            return json.loads((self.client_dir(code) / 'state.json').read_text())
-        except FileNotFoundError:
+            return self._read_state(code)
+        except DamagedRecord:
             return None
 
+    def damage(self, code: str) -> str:
+        """What is wrong with the client's record, where it is and what helps, or nothing."""
+        try:
+            self._read_state(code)
+        except DamagedRecord as error:
+            return str(error)
+        return ''
+
+    def absence(self, code: str) -> str:
+        """Why a client has no state."""
+        return self.damage(code) or f'{catalog.get(code).label} is not installed'
+
+    def _recorded(self) -> list[str]:
+        # Any product code, since the catalog grows with what Blizzard publishes.
+        return [path.parent.name for path in self._client_files('state.json', catalog.is_product)]
+
     def installed(self) -> list[str]:
-        # Any product code, since the catalog grows with what Blizzard publishes. A link that
-        # leads nowhere is no state, as in state().
-        return [path.parent.name for path in self._client_files('state.json', catalog.is_product)
-                if path.parent.name != self.uninstalling() and system.present(path, follow=True)]
+        return [code for code in self._recorded() if self.state(code)]
+
+    def damaged(self) -> list[str]:
+        """The clients whose record is damaged."""
+        return [code for code in self._recorded() if self.damage(code)]
 
     def _client_files(self, name: str, wanted=lambda code: True) -> list[Path]:
         """Every client's file of that name. A client that cannot be read raises, since cleanup
@@ -289,13 +365,35 @@ class Library:
     # Uninstall is a roll-forward transaction. The durable record hides the client
     # before any files move; locked() finishes it before another writer proceeds.
 
-    def uninstalling(self) -> str | None:
+    def _read_uninstall(self) -> dict | None:
         if self.state_dir.is_symlink() or self.uninstall_record.is_symlink():
             raise LibraryError('Uninstall record must not be a symbolic link')
+        return read_record(self.uninstall_record, usable_uninstall,
+                           f'The record of an unfinished uninstall is damaged: {self.uninstall_record}. Scuffle '
+                           'changes nothing in the installation folder while it is there. First move any '
+                           '.scuffle-trash folder in it to a safe place, since it can hold your settings and '
+                           'addons. Then delete that file.')
+
+    def uninstalling(self) -> str | None:
+        """The client whose removal is unfinished. Raises DamagedRecord when that cannot be told."""
+        record = self._read_uninstall()
+        return record['code'] if record else None
+
+    def removing(self) -> str | None:
+        """As uninstalling(), but None for a damaged record. It hides no client then, since which one it
+        was would be a guess, and locked() refuses every change."""
         try:
-            return json.loads(self.uninstall_record.read_text())['code']
-        except FileNotFoundError:
+            return self.uninstalling()
+        except DamagedRecord:
             return None
+
+    def uninstall_damage(self) -> str:
+        """What is wrong with the record of an unfinished uninstall and what to do, or nothing."""
+        try:
+            self._read_uninstall()
+        except DamagedRecord as error:
+            return str(error)
+        return ''
 
     def _removal_path(self, relative: str) -> Path:
         """Validate each component without changing its spelling or following links."""
@@ -349,9 +447,9 @@ class Library:
         for other in self.clients_dir.iterdir():
             if other.name == code or not catalog.is_product(other.name):
                 continue
-            for name in ('state.json', 'pending.json'):
-                snapshot = other / name
-                if system.present(snapshot) and json.loads(snapshot.read_text()).get('folder', '').casefold() == folder.casefold():
+            # A damaged record names no folder. The mark in the folder then decides alone.
+            for snapshot in (self.state(other.name), self.pending(other.name)):
+                if (snapshot or {}).get('folder', '').casefold() == folder.casefold():
                     raise LibraryError('Another client owns this folder; uninstall refused')
         if system.present(game):
             mark = game / '.flavor.info'
@@ -373,7 +471,7 @@ class Library:
             self._removal_tree(path)
         state = self.state(code)
         if not state:
-            raise LibraryError(f'{catalog.get(code).label} is not installed')
+            raise LibraryError(self.absence(code))
         if self.running(code):
             raise LibraryError('Close the client before uninstalling')
         if self.pending(code) is not None:
@@ -392,11 +490,8 @@ class Library:
 
     def _finish_uninstall(self, *, progress=None) -> dict:
         self._removal_path(f'{STATE_DIR}/uninstall.json')
-        record = json.loads(self.uninstall_record.read_text())
+        record = self._read_uninstall()
         code, token = record['code'], record['token']
-        catalog.get(code)
-        if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{32}', token):
-            raise LibraryError('Invalid uninstall recovery record')
         self.reject_symlinks()
         for path in (self.state_dir, self.root / 'Data', self.root / '.build.info'):
             self._removal_tree(path)
@@ -411,8 +506,7 @@ class Library:
         emit = progress or (lambda event: None)
         emit({'stage': 'uninstalling'})
         if game and system.present(game):
-            if any(self._executable_running(path) for path in game.iterdir()
-                   if GAME_EXECUTABLE.fullmatch(path.name)):
+            if self.runs_from(game):
                 raise LibraryError('Close the client before recovering its uninstall')
             os.rename(game, trash)
             system.sync_directory(self.root)
@@ -464,10 +558,13 @@ class Library:
             remove_tree(trash)
 
     def pending(self, code: str) -> dict | None:
+        """The client's unfinished download or update. A damaged record counts as one that may have
+        begun to replace files, so the client is not playable until a job finished it."""
         try:
-            return json.loads((self.client_dir(code) / 'pending.json').read_text())
-        except FileNotFoundError:
-            return None
+            return read_record(self.client_dir(code) / 'pending.json',
+                               lambda pending: isinstance(pending.get('folder', ''), str), '')
+        except DamagedRecord:
+            return {'phase': 'activating'}
 
     def playable(self, code: str) -> bool:
         """Installed, and no update has begun to replace the installed build.
@@ -477,11 +574,8 @@ class Library:
         """
         if self.state(code) is None:
             return False
-        try:
-            pending = self.pending(code)
-        except ValueError:
-            return False        # unreadable, so it may be activating
-        return pending is None or (isinstance(pending, dict) and pending.get('phase') in ('preparing', 'downloading')
+        pending = self.pending(code)
+        return pending is None or (pending.get('phase') in ('preparing', 'downloading')
                                    and not pending.get('replacing'))
 
     def config_path(self, key: str) -> Path:
@@ -491,7 +585,7 @@ class Library:
         """Stored bytes in a completed pending plan, or an unknown size."""
         try:
             pending = self.pending(code)
-            if not isinstance(pending, dict) or pending.get('phase') not in ('downloading', 'activating'):
+            if not pending or pending.get('phase') not in ('downloading', 'activating'):
                 return 0, 0
             plan = self.client_dir(code) / 'plan.sqlite'
             inventory = self.state_dir / 'store.sqlite'
@@ -537,6 +631,11 @@ class Library:
         path = self.executable(code)
         return system.game_processes(path) if path else []
 
+    def runs_from(self, game: Path) -> bool:
+        """Whether any game runs from a folder, for one that no record describes."""
+        return system.present(game) and any(self._executable_running(path) for path in game.iterdir()
+                                            if GAME_EXECUTABLE.fullmatch(path.name))
+
     def _executable_running(self, path: Path, processes: list | None = None) -> bool:
         folder, name = path.parent, path.name.lower()
         executable = str(path).lower()
@@ -558,7 +657,7 @@ class Library:
         if self._client_files('pending.json', catalog.is_product):
             return False
         path = self.root / '.build.info'
-        expected = build_info([self.state(code) for code in self.installed()])
+        expected = self.expected_build_info()
         try:
             if path.read_bytes() == expected:
                 return False
@@ -567,11 +666,33 @@ class Library:
         atomic_bytes(path, expected)
         return True
 
-    def write_build_info(self, replacing: dict | None = None) -> None:
-        states = [self.state(code) for code in self.installed()]
+    def expected_build_info(self, replacing: dict | None = None) -> bytes:
+        """What .build.info should hold. A damaged client keeps the row it has, which then alone
+        says where it was installed for."""
+        states, damaged = [self.state(code) for code in self.installed()], self.damaged()
         if replacing:
             states = [s for s in states if s['product'] != replacing['product']] + [replacing]
-        atomic_bytes(self.root / '.build.info', build_info(states))
+            damaged = [code for code in damaged if code != replacing['product']]
+        rows = self._build_info_rows() if damaged else {}
+        return build_info(states, [rows[code] for code in damaged if code in rows])
+
+    def write_build_info(self, replacing: dict | None = None) -> None:
+        atomic_bytes(self.root / '.build.info', self.expected_build_info(replacing))
+
+    def _build_info_rows(self) -> dict[str, list[str]]:
+        """The rows of .build.info as it is, by product. None from a table Scuffle did not write."""
+        try:
+            table = (self.root / '.build.info').read_text('utf-8', 'replace')
+        except FileNotFoundError:
+            return {}
+        header, *rows = [line.split('|') for line in table.split('\n')]
+        return {row[-1]: row for row in rows if header == BUILD_INFO_COLUMNS and len(row) == len(header)}
+
+    def last_place(self, code: str) -> dict:
+        """The region and language a client with a damaged record was installed for, if .build.info has them."""
+        row = self._build_info_rows().get(code, []) if self.damage(code) else []
+        found = re.match(r'([a-z]{2})\|.*\|Windows x86_64 [A-Z]{2}\? ([a-z]{2}[A-Z]{2}) speech\?', '|'.join(row))
+        return {'region': found[1], 'locale': found[2]} if found else {}
 
     def storage(self) -> dict:
         """Bytes stored in the shared store and the bytes each client needs."""
@@ -620,6 +741,8 @@ class Library:
         # Not installed(), which leaves out a client whose state is a link that leads nowhere.
         for state in self._client_files('state.json', catalog.is_product):
             code = state.parent.name
+            if problem := self.damage(code):
+                raise LibraryError(problem)     # what it needs and whether it runs are unknown
             if self.running(code):
                 raise LibraryError(f'Close {catalog.get(code).label} before cleaning up')
             if not self._plan_describes(code):
@@ -907,7 +1030,7 @@ class Updater:
             # A paused update can target a new folder while the installed one is still in use.
             used = {(snapshot or {}).get('folder', '').lower()
                     for snapshot in (self.library.state(other.name), self.library.pending(other.name))}
-            if folder.lower() in used:
+            if folder.lower() in used or self.library.damage(other.name) and self._marked(folder, other.name):
                 raise LibraryError(f'{self.entry.label} would install into {folder}, '
                                    f'which {catalog.get(other.name).label} already uses')
         if self.locale not in config.get('supported_locales', []):
@@ -991,8 +1114,16 @@ class Updater:
         self.emit('download_complete', force=True, seeded_objects=seeded, downloaded_objects=fetched, objects=total)
         return seeded, fetched
 
+    def _marked(self, folder: str, code: str) -> bool:
+        """Whether a game folder carries a client's mark, which tells whose it is without its record."""
+        try:
+            return (self.root / folder / '.flavor.info').read_bytes() == flavor_info(code)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
     def _check_game_closed(self) -> None:
-        if self.library.running(self.code):
+        if self.library.running(self.code) or self.library.damage(self.code) and \
+                self.library.runs_from(self.root / self.snapshot['folder']):
             raise GameRunning(f'Close {self.entry.label} before its files are replaced')
 
     def activate(self):
@@ -1020,6 +1151,9 @@ class Updater:
             raise Cancelled('Paused')
         # Writing the files above took a while. From may_publish on, a Play waits for this update.
         self._check_game_closed()
+        # Read and built before any file is replaced. What is wrong with another client's record or with
+        # the table then stops the update while the installed build is still whole.
+        build_table = self.library.expected_build_info(replacing=self.snapshot)
         # Durable before the indexes change, so a start that reads it from now on is refused.
         atomic_json(self.client_dir / 'pending.json', self.snapshot | {'phase': 'activating'})
         self.store.publish()
@@ -1042,7 +1176,7 @@ class Updater:
         total, size = self.plan.totals()[:2]
         state = self.snapshot | {'complete': True, 'objects': total, 'encoded_bytes': size,
             'managed_files': [x[0] for x in files], 'updated_at_unix': int(time.time())}
-        self.library.write_build_info(replacing=state)
+        atomic_bytes(self.root / '.build.info', build_table)
         atomic_json(self.client_dir / 'state.json', state)
         (self.client_dir / 'pending.json').unlink(missing_ok=True)
         for name in ('installed-plan.sqlite', 'installed-plan.sqlite-wal', 'installed-plan.sqlite-shm'):
@@ -1056,12 +1190,8 @@ class Updater:
         return {'replacing': True} if self.replacing else {}
 
     def run(self):
-        try:
-            previous = self.library.pending(self.code)
-        except ValueError:
-            previous = {'replacing': True}      # unreadable, so it may have been activating
-        self.replacing = isinstance(previous, dict) and (previous.get('phase') == 'activating'
-                                                          or previous.get('replacing') is True)
+        previous = self.library.pending(self.code) or {}
+        self.replacing = previous.get('phase') == 'activating' or previous.get('replacing') is True
         atomic_json(self.client_dir / 'pending.json', {'phase': 'preparing', 'product': self.code,
             'region': self.region, 'locale': self.locale} | self._replacing())
         self.prepare()
@@ -1071,7 +1201,7 @@ class Updater:
     def verify(self, *, deep=True):
         state = self.library.state(self.code)
         if not state:
-            raise LibraryError(f'{self.entry.label} is not installed')
+            raise LibraryError(self.library.absence(self.code))
         plan = self._installed_plan(state)
         try:
             return self._verify(state, plan, deep=deep)
@@ -1137,8 +1267,7 @@ class Updater:
         except (OSError, StoreError) as error:
             bad.append({'path': 'Data/data/*.idx', 'error': str(error)})
         try:
-            expected = build_info([self.library.state(code) for code in self.library.installed()])
-            if (self.root / '.build.info').read_bytes() != expected:
+            if (self.root / '.build.info').read_bytes() != self.library.expected_build_info():
                 raise StoreError('active build selection differs from the installed clients')
         except (OSError, StoreError) as error:
             bad.append({'path': '.build.info', 'error': str(error)})
