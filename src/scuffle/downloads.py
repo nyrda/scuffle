@@ -5,6 +5,7 @@ A paused job keeps every object it stored and resumes from there.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import http.client
 import json
@@ -490,8 +491,7 @@ class DownloadManager:
         try:
             if self.library.uninstalling():
                 return False        # its journal is the worker's to finish
-            with self.library.locked():
-                self._opened = True         # its drive may have come back since the queue opened
+            with self._locked():
                 return refresh_published(self.library, code, client)
         finally:
             with self._lock:
@@ -614,6 +614,13 @@ class DownloadManager:
             self._notify(job)
             memory.release()
 
+    @contextmanager
+    def _locked(self):
+        """Hold the installation folder, whose drive may have come back since the queue last looked."""
+        with self.library.locked():
+            self._opened = True
+            yield
+
     def _folder_away(self) -> bool:
         """Whether the installation this queue worked in is gone, such as with its drive."""
         try:
@@ -682,7 +689,7 @@ class DownloadManager:
             def uninstall_progress(event):
                 job.stage = event['stage']
                 self._notify(job)
-            with self.library.locked():
+            with self._locked():
                 if recovering:
                     return self.library.recovered_uninstall
                 return self.library.uninstall(job.client, keep_settings=job.keep_settings,
@@ -728,7 +735,7 @@ class DownloadManager:
         elif not state:
             raise LibraryError(f'{catalog.get(job.client).label} is not installed')
         cancelled = self._stops(job)
-        with self.library.locked():
+        with self._locked():
             if self._game_holds(job):
                 raise Cancelled('A game is running')
             updater = Updater(self.library, job.client, self.client_factory(job.client, region),

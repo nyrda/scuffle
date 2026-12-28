@@ -208,7 +208,7 @@ class Library:
     def exists(self) -> bool:
         try:
             return json.loads((self.state_dir / 'identity.json').read_text()) == IDENTITY
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
 
     def create(self) -> None:

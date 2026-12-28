@@ -723,6 +723,16 @@ def test_a_damaged_client_state_does_not_keep_the_queue_from_opening(working, te
     assert ended(working().enqueue('wow', 'update')) == FAILED       # it opens, and its worker works
 
 
+@pytest.mark.parametrize('text', ['[]', '{cut sho', pytest.param('[' * 200_000, id='nested')])
+def test_a_damaged_identity_fails_the_job_and_the_queue_opens_and_goes_on(working, text):
+    manager = working()
+    manager.shutdown()
+    (manager.library.state_dir / 'identity.json').write_text(text)
+    manager = working()
+    assert ended(manager.enqueue('wowf', 'update')) == FAILED
+    assert ended(manager.enqueue('wow', 'update')) == FAILED
+
+
 def test_settings_that_cannot_be_saved_after_an_automatic_update_do_not_end_the_queue(working):
     manager = working(auto_update=True)
     manager.settings.extra_clients.append('Not a code')      # saving raises more than a disk's OSError
@@ -833,7 +843,7 @@ def test_a_folder_the_queue_made_itself_is_not_made_again_but_reinstalling_in_it
 
 def test_an_installation_the_queue_made_counts_as_seen_even_when_the_job_then_cannot_take_it(
         working, tmp_path, monkeypatch):
-    from scuffle.library import Library, LibraryError
+    from scuffle.library import LibraryError
     manager = working(tmp_path / 'new')
     def taken(library):
         raise LibraryError('Another Scuffle operation is running')
@@ -846,8 +856,9 @@ def test_an_installation_the_queue_made_counts_as_seen_even_when_the_job_then_ca
     assert not manager.library.root.exists()
 
 
-@pytest.mark.parametrize('seen_by', ['check', 'uninstall', 'move'])
-def test_a_drive_that_came_back_after_the_queue_opened_counts_as_seen(working, tmp_path, seen_by):
+@pytest.mark.parametrize('seen_by', ['check', 'uninstall', 'move', 'update', 'late uninstall'])
+def test_a_drive_that_came_back_after_the_queue_opened_counts_as_seen(
+        working, tmp_path, monkeypatch, seen_by):
     from test_library import wait_until
     root, drive = tmp_path / 'games', tmp_path / 'drive'
     os.rename(root, drive)
@@ -857,6 +868,12 @@ def test_a_drive_that_came_back_after_the_queue_opened_counts_as_seen(working, t
         manager.refresh_published('wowf', manager.client_factory('wowf', 'eu'))      # as every update check does
     elif seen_by == 'uninstall':
         assert ended(manager.enqueue('wowf', 'uninstall')) == DONE
+    elif seen_by in ('update', 'late uninstall'):
+        exists = [False]                # it comes back after the look before the job
+        real = Library.exists
+        monkeypatch.setattr(Library, 'exists', lambda library: exists.pop() if exists else real(library))
+        assert ended(manager.enqueue('wowf', seen_by.split()[-1])) == DONE
+        assert not exists
     else:
         task = manager.start_move(str(root / 'inside'))         # which is refused
         wait_until(lambda: not manager.busy())
