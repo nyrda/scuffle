@@ -579,6 +579,10 @@ def damaged_states(window, shot) -> None:
     record.parent.mkdir(parents=True)
     record.write_text('{"product": "wowf"}')
     shot('24-damaged-client')
+    window.games.seen = {'wowf'}
+    window.refresh()
+    shot('24a-damaged-client-running')
+    window.games.seen = set()
     record.unlink()
     window.client_list.select('wow')
     window.library.uninstall_record.write_text('{"code": "wo')

@@ -420,8 +420,9 @@ it, and `damage` names the client and the file.
   client keeps the row it has in `.build.info`. Cleanup refuses until the client
   is repaired, so none of its content goes.
 - The window lists it as Damaged and offers **Repair**. That installs the
-  published build over the files that are there. What the store holds is not
-  downloaded again, and settings and addons stay. The region and language come
+  published build over the files that are there. There is no installed build to
+  verify, so the repair reads every stored object of the published build and
+  downloads only what is missing or damaged. Settings and addons stay. The region and language come
   from its row in `.build.info`, or from the settings without one. Verify and
   update fail with the reason, since only a repair or an install writes the
   record again.
@@ -429,10 +430,12 @@ it, and `damage` names the client and the file.
   the record. The message therefore also says how to let go of the client by
   hand: delete its folder below `.scuffle/clients`. Its row then goes with the
   next change, its content with the next cleanup, and its game folder stays.
-- Whether its game runs is unknown without the record, so a repair looks for any
-  game that runs from the client's folder, and the installation folder does not
-  move before the repair. No other product is installed into a folder with the
-  client's `.flavor.info`.
+- Without the record, its game is any that runs from a folder with the client's
+  `.flavor.info`, or from one whose mark cannot tell and that no other record
+  names. The window shows such a game and can close it, and automatic updates
+  wait for it, since it uses the same store. A repair also looks in the folder
+  it installs into. The installation folder does not move before the repair. No
+  other product is installed into a folder with the client's `.flavor.info`.
 
 A damaged `uninstall.json` names no client that could be trusted, and files may
 be half moved. No client is hidden then, and `Library.locked` refuses, so

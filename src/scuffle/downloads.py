@@ -704,7 +704,8 @@ class DownloadManager:
         if seed is not None and imports.overlaps(seed, self.library.root):
             raise LibraryError('Import from a folder outside the Scuffle installation folder')
         state = self.library.state(job.client)
-        # Only a repair or an install writes a damaged record again. Without it there is nothing to check first.
+        # Only a repair or an install writes a damaged record again. Without it there is no installed build
+        # to verify, so the repair checks what is stored of the build it installs.
         writes_record = job.kind == 'repair' and bool(self.library.damage(job.client))
         place = state or self.library.last_place(job.client)
         region = place.get('region') or (imports.client_region(seed, job.client) if seed is not None else None) \
@@ -756,10 +757,8 @@ class DownloadManager:
                 if job.kind == 'repair' and not writes_record:
                     # Damaged objects are forgotten, so the update fetches them again
                     # and rewrites every installed file that differs.
-                    for problem in updater.verify()['errors']:
-                        if 'ekey' in problem:
-                            updater.store.invalidate(bytes.fromhex(problem['ekey']))
-                result = updater.run()
+                    updater.forget_damaged(updater.verify()['errors'])
+                result = updater.run(check_stored=writes_record)
             except GameRunning:
                 with self._lock:
                     waits = job.automatic or self._pause.is_set()

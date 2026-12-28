@@ -460,7 +460,7 @@ def test_a_long_stage_before_the_transfer_reports_its_count_until_bytes_move(man
         def __init__(self, *args, progress, **kwargs):
             self.progress = progress
 
-        def run(self):
+        def run(self, **options):
             self.progress({'stage': 'planned', 'objects': 9, 'encoded_bytes': 100, 'missing_objects': 1,
                            'missing_bytes': 10})
             self.progress({'stage': 'cdn_indexes', 'missing_objects': 1})
@@ -641,7 +641,7 @@ def test_an_import_uses_the_source_clients_region_over_settings_region(managers,
     class DummyUpdater:
         def __init__(self, library, code, client, *, region, **kwargs):
             seen.append((code, region))
-        def run(self):
+        def run(self, **options):
             return {'complete': True}
         def close(self):
             pass
@@ -729,6 +729,45 @@ def test_a_repair_writes_a_damaged_client_state_again_for_the_region_it_was_inst
     state = manager.library.state('wowf')
     assert asked == ['eu'] and (state['region'], state['locale'], state['version']) == ('eu', 'enUS', '0.0.1.2')
     assert manager.library.playable('wowf') and preferences.read_bytes() == b'the choices of the user'
+
+
+@pytest.mark.parametrize('name', ['common', 'wow', 'encoding'])
+def test_a_repair_of_a_damaged_client_state_also_fetches_damaged_stored_content_again(working, name):
+    from test_library import corrupt_stored_object
+    manager = working()
+    library = manager.library
+    assert ended(manager.enqueue('wowf', 'update')) == DONE
+    cdn = manager.client_factory('wowf', 'eu')
+    broken = getattr(cdn.build, name)
+    corrupt_stored_object(library.root, broken.ekey)
+    for copy in library.metadata.glob(broken.ekey.hex() + '.*'):
+        copy.unlink()           # the decoded copy beside the store would hide a damaged manifest
+    damage_state(library, text='{}')
+    cdn.metadata_keys.clear(), cdn.fetched_keys.clear()
+    job = manager.enqueue('wowf', 'repair')
+    assert ended(job) == DONE, job.error
+    assert cdn.metadata_keys + cdn.fetched_keys == [broken.ekey]       # and nothing that is whole
+    job = manager.enqueue('wowf', 'verify')
+    assert ended(job) == DONE, job.error
+
+
+def test_an_automatic_update_waits_for_the_game_of_a_client_with_a_damaged_record(working, tmp_path, monkeypatch):
+    from test_library import FixtureCDN, SyntheticBuild, files_of, run_build, wait_until
+    manager = working(auto_update=True)
+    library = manager.library
+    run_build(library.root, FixtureCDN(SyntheticBuild('0.0.2.2', changed=b'retail', product='wow', folder='_retail_'),
+                                       tmp_path / 'retail'), product='wow')
+    damage_state(library, 'wow', text='{}')
+    game = library.root / '_retail_'
+    games = [(7, str(game / 'Wow.exe'), str(game))]
+    monkeypatch.setattr('scuffle.system.running_executables', lambda *names: list(games))
+    stored = files_of(library.root / 'Data')
+    job = manager.enqueue_automatic('wowf', '0.0.1.2')
+    assert ended(job) == PAUSED and job.held
+    assert files_of(library.root / 'Data') == stored and library.state('wowf')['version'] == '0.0.1.1'
+    games.clear()
+    manager.set_playing(False)              # what the window says once its scan finds no game
+    wait_until(lambda: job.status == DONE)
 
 
 def test_a_damaged_client_that_blizzard_no_longer_offers_is_forgotten_by_hand(working, tmp_path):

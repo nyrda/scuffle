@@ -2108,6 +2108,48 @@ def test_a_client_with_a_damaged_record_is_not_written_while_its_game_runs(unins
     assert files_of(game) == before
 
 
+@pytest.mark.parametrize('mark', ['kept', 'damaged', 'gone', 'another'])
+def test_the_running_game_of_a_client_with_a_damaged_record_is_found_by_the_mark_of_its_folder(
+        uninstall_pair, monkeypatch, mark):
+    library, _, _ = uninstall_pair
+    game = library.root / '_retail_'
+    running = [(7, str(game / 'Wow.exe'), str(game))]
+    monkeypatch.setattr('scuffle.system.running_executables', lambda *names: running)
+    monkeypatch.setattr('scuffle.system.game_processes', lambda path: [7] if path == game / 'Wow.exe' else [])
+    (library.client_dir('wow') / 'state.json').write_text('{}')
+    (library.root / 'notes.txt').write_text('of the user')
+    if mark == 'gone':
+        (game / '.flavor.info').unlink()
+    elif mark != 'kept':
+        (game / '.flavor.info').write_bytes(b'\xff\0' if mark == 'damaged' else b'Product Flavor!STRING:0\nwowt\n')
+    if mark == 'another':
+        assert library.running_games() == [] and library.game_processes('wow') == (None, [])
+        return
+    assert library.running_games() == ['wow'] and library.game_processes('wow') == (game / 'Wow.exe', [7])
+    # The folder of a client with a whole record is never taken for the damaged one's.
+    game = library.root / '_forever_'
+    running[:] = [(7, str(game / 'Wow.exe'), str(game))]
+    (game / '.flavor.info').unlink()
+    assert library.running_games() == ['wowf']
+    running.clear()
+    assert library.running_games() == []
+
+
+@pytest.mark.skipif(sys.platform == 'win32' or not hasattr(os, 'geteuid') or os.geteuid() == 0,
+                    reason='needs a folder this user may not list')
+def test_a_folder_the_user_may_not_list_does_not_hide_which_games_run(uninstall_pair, monkeypatch):
+    library, _, _ = uninstall_pair
+    game = library.root / '_retail_'
+    monkeypatch.setattr('scuffle.system.running_executables', lambda *names: [(7, str(game / 'Wow.exe'), str(game))])
+    (library.client_dir('wow') / 'state.json').write_text('{}')
+    lost = library.root / 'lost+found'
+    lost.mkdir(mode=0)
+    try:
+        assert library.running_games() == ['wow']
+    finally:
+        lost.chmod(0o700)
+
+
 def test_no_product_is_installed_over_the_folder_of_a_client_with_a_damaged_record(uninstall_pair, tmp_path):
     library, _, _ = uninstall_pair
     (library.client_dir('wow') / 'state.json').write_text('{}')

@@ -1692,7 +1692,7 @@ def test_a_running_game_closes_and_shift_turns_the_button_into_force_quit(qt, wi
     installed(window, monkeypatch, ['wow'])
     # A game Scuffle did not start counts too, such as one left from an earlier window.
     monkeypatch.setattr(window.library, 'running', lambda code, processes=None: code == 'wow')
-    monkeypatch.setattr(window.library, 'game_processes', lambda code: [4242])
+    monkeypatch.setattr(window.library, 'game_processes', lambda code: (None, [4242]))
     window.games.seen = window.games.scan(window.library)      # as the background scan finds it
     results, calls = [NO_WINDOW, ASKED, ASKED], []
 
@@ -2162,7 +2162,7 @@ def test_a_game_that_quits_unexpectedly_notifies(qt, window, tmp_path, monkeypat
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
     installed(window, monkeypatch, ['wow'])
-    monkeypatch.setattr(window.library, 'game_processes', lambda code: [4242])
+    monkeypatch.setattr(window.library, 'game_processes', lambda code: (None, [4242]))
     release = threading.Event()
 
     errors = tmp_path / 'games/_retail_/Errors'
@@ -3581,6 +3581,38 @@ def test_a_client_with_a_damaged_record_says_so_and_repair_is_its_way_out(qt, wi
     window.client_list.select('wow')
     window.refresh()
     assert page.primary.text() != 'Repair' and not page.banner.isVisible()
+
+
+def test_the_game_of_a_client_with_a_damaged_record_shows_and_can_be_closed(qt, window, records, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from scuffle import system
+    from scuffle.library import flavor_info
+    from scuffle.runtime.game import ASKED
+    from test_library import wait_until
+    game = records.root / '_forever_/Wow.exe'
+    game.parent.mkdir()
+    game.write_bytes(b'')
+    (game.parent / '.flavor.info').write_bytes(flavor_info('wowf'))
+    (records.client_dir('wowf') / 'state.json').write_text('{}')
+    monkeypatch.setattr(system, 'running_executables', lambda *names: [(4242, str(game), str(game.parent))])
+    monkeypatch.setattr(system, 'game_processes', lambda path: [4242] if path == game else [])
+    monkeypatch.setattr(QApplication, 'queryKeyboardModifiers', staticmethod(lambda: Qt.NoModifier))
+    closed = []
+    runtime = SimpleNamespace(close=lambda path, processes, *, force=False: closed.append((path, processes)) or ASKED)
+    monkeypatch.setattr(window, 'launcher', lambda: SimpleNamespace(runtime=runtime))
+    window.open_library()
+    window.populate()
+    window.games.seen = window.games.scan(window.library)
+    window.client_list.select('wowf')
+    window.refresh()
+    page = window.client_page
+    assert window.client_list.rows['wowf'].status.text() == 'Running'
+    assert page.primary.text() == 'Close game' and 'is damaged' in page.banner.text.text()
+    page.primary.click()
+    wait_until(lambda: closed)
+    assert closed == [(game, [4242])]
 
 
 def test_a_shortcut_to_a_client_with_a_damaged_record_opens_its_page(qt, window, records):

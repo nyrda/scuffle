@@ -22,7 +22,8 @@ from typing import Callable, Iterable, Iterator
 
 from . import catalog, system
 from .ngdp.cdn import CDNClient, CDNError, TransferCancelled
-from .ngdp.formats import EncodingTable, decode_blte, read_config, read_download, read_install, verify_blte
+from .ngdp.formats import (EncodingTable, FormatError, decode_blte, parse_psv, read_config, read_download,
+                           read_install, verify_blte)
 from .ngdp.models import DownloadEntry
 from .ngdp.store import STATE_DIR, CascSource, CascStore, StoreError
 
@@ -192,6 +193,17 @@ def default_preferences(region: str, locale: str) -> bytes:
 
 def flavor_info(code: str) -> bytes:
     return f'Product Flavor!STRING:0\n{code}\n'.encode()
+
+
+def marked_flavor(folder: Path) -> str | None:
+    """The product a game folder is marked for, or None when its mark cannot tell."""
+    try:
+        with open(folder / '.flavor.info', 'rb') as mark:
+            rows = parse_psv(mark.read(4096))
+    except (OSError, FormatError, UnicodeDecodeError):
+        return None
+    code = rows[0].get('Product Flavor', '') if rows else ''
+    return code if catalog.is_product(code) else None
 
 
 def managed_path(name: str) -> str:
@@ -623,27 +635,52 @@ class Library:
 
     def running(self, code: str, processes: list | None = None) -> bool:
         """processes is one listing from system.running_executables, shared by several checks."""
-        path = self.executable(code)
-        if path is None:
-            return False
-        return self._executable_running(path, processes)
+        return any(self._executable_running(path, processes) for path in self._games(code))
 
     def running_games(self) -> list[str]:
-        """The installed clients whose game runs, from one listing of the processes."""
-        installed = self.installed()
-        names = {path.name.lower() for path in map(self.executable, installed) if path}
+        """The clients whose game runs, from one listing of the processes. Also those whose record is
+        damaged, since their game uses the same store."""
+        clients = sorted(self.installed() + self.damaged())
+        names = {path.name.lower() for code in clients for path in self._games(code)}
         processes = system.running_executables(names) if names else []
-        return [code for code in installed if self.running(code, processes)]
+        return [code for code in clients if self.running(code, processes)]
 
-    def game_processes(self, code: str) -> list[int]:
-        """The client's game processes, for closing it. Empty when it does not run."""
-        path = self.executable(code)
-        return system.game_processes(path) if path else []
+    def game_processes(self, code: str) -> tuple[Path | None, list[int]]:
+        """The client's game and its processes, for closing it. No processes when it does not run."""
+        path = None
+        for path in self._games(code):
+            if processes := system.game_processes(path):
+                return path, processes
+        return path, []
+
+    def _games(self, code: str) -> list[Path]:
+        """What the client's game can run from: its executable, or without a usable record every game
+        in a folder that can be the client's."""
+        if path := self.executable(code):
+            return [path]
+        if not self.damage(code):
+            return []
+        recorded = {state['folder'].casefold() for other in self._recorded() if (state := self.state(other))}
+        found = []
+        for folder in sorted(self.root.iterdir()):
+            if folder.name.casefold() in recorded:
+                continue
+            try:
+                games = self._games_in(folder)
+                # What damaged the record can have damaged the mark too, so only another product's rules it out.
+                if games and marked_flavor(folder) in (code, None):
+                    found += games
+            except (NotADirectoryError, FileNotFoundError, PermissionError):
+                pass        # a file, one that is gone, or a folder such as lost+found, which runs no game
+        return found
+
+    @staticmethod
+    def _games_in(folder: Path) -> list[Path]:
+        return sorted(path for path in folder.iterdir() if GAME_EXECUTABLE.fullmatch(path.name))
 
     def runs_from(self, game: Path) -> bool:
         """Whether any game runs from a folder, for one that no record describes."""
-        return system.present(game) and any(self._executable_running(path) for path in game.iterdir()
-                                            if GAME_EXECUTABLE.fullmatch(path.name))
+        return system.present(game) and any(map(self._executable_running, self._games_in(game)))
 
     def _executable_running(self, path: Path, processes: list | None = None) -> bool:
         folder, name = path.parent, path.name.lower()
@@ -880,6 +917,7 @@ class Updater:
         self._last_progress = 0.0
         self.snapshot: dict = {}
         self.replacing = False
+        self.check_stored = False
 
     def close(self):
         self.plan.close()
@@ -910,6 +948,8 @@ class Updater:
 
     def _encoded(self, key: bytes, size: int | None = None) -> Path:
         path = self.metadata / (key.hex() + '.blte')
+        if self.check_stored and self.store.has(key) and self._object_problem(key, deep=True):
+            self.store.invalidate(key)
         if self.store.has(key):
             # A kill or a power loss can cut the file short, so that it exists proves nothing.
             if not intact_blte(path, key):
@@ -1055,6 +1095,8 @@ class Updater:
             atomic_bytes(self.library.config_path(key), path.read_bytes())
 
         self._fill_plan(self.plan, build, plan_signature(self.snapshot), self.region, self.locale, stage='planning')
+        if self.check_stored:
+            self.forget_damaged(self._check_objects(self.plan, deep=True)[1])
         self.store.checkpoint()
         total, size, missing, missing_size = self.plan.totals()
         free = shutil.disk_usage(self.root).free
@@ -1198,7 +1240,10 @@ class Updater:
         """Marks a retry of an activation that may have replaced some files, which is not playable."""
         return {'replacing': True} if self.replacing else {}
 
-    def run(self):
+    def run(self, *, check_stored: bool = False):
+        """With check_stored, every stored object the build needs is read first and a damaged one is
+        fetched again. For a repair without a usable record, which has no installed build to verify."""
+        self.check_stored = check_stored
         previous = self.library.pending(self.code) or {}
         self.replacing = previous.get('phase') == 'activating' or previous.get('replacing') is True
         atomic_json(self.client_dir / 'pending.json', {'phase': 'preparing', 'product': self.code,
@@ -1245,21 +1290,37 @@ class Updater:
             plan.close()
             raise
 
-    def _verify(self, state: dict, plan: Plan, *, deep: bool) -> dict:
+    def forget_damaged(self, problems: list[dict]) -> None:
+        """Forget the objects among the problems a check found, so the update fetches them again."""
+        for problem in problems:
+            if 'ekey' in problem:
+                self.store.invalidate(bytes.fromhex(problem['ekey']))
+
+    def _object_problem(self, ekey: bytes, *, deep: bool) -> str:
+        try:
+            if not self.store.has(ekey):
+                return 'missing object'
+            if deep:
+                self.store.verify(ekey)
+        except (StoreError, KeyError, OSError) as error:
+            return str(error) or type(error).__name__
+        return ''
+
+    def _check_objects(self, plan: Plan, *, deep: bool) -> tuple[int, list[dict]]:
+        """How many objects the plan needs, and those that are missing or damaged."""
         count, bad = 0, []
         # Asked before each object and file. It costs far less than reading one, and a small
         # installation has too few of them to ask only now and then.
         for entry in plan.entries(physical=True):
             self.check_cancelled()
-            try:
-                if not self.store.has(entry.ekey):
-                    raise StoreError('missing object')
-                if deep:
-                    self.store.verify(entry.ekey)
-            except (StoreError, KeyError, OSError) as error:
-                bad.append({'ekey': entry.ekey.hex(), 'error': str(error)})
+            if problem := self._object_problem(entry.ekey, deep=deep):
+                bad.append({'ekey': entry.ekey.hex(), 'error': problem})
             count += 1
             self.emit('verifying', done=count, errors=len(bad))
+        return count, bad
+
+    def _verify(self, state: dict, plan: Plan, *, deep: bool) -> dict:
+        count, bad = self._check_objects(plan, deep=deep)
         game = self.root / state['folder']
         for relative, ck, ek, size in plan.db.execute('SELECT path,ckey,ekey,size FROM files'):
             self.check_cancelled()

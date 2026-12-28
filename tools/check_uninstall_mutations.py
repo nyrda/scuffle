@@ -110,6 +110,13 @@ MUTATIONS = [
     ('drop-the-row-of-a-damaged-client', [test('library', 'goes_on_beside_a_client_with_a_damaged_record')], [
         replace(LIB, 'return build_info(states, [rows[code] for code in damaged if code in rows])',
                 'return build_info(states)')]),
+    ('overlook-the-game-of-a-damaged-client', [
+        'tests/test_downloads.py::test_an_automatic_update_waits_for_the_game_of_a_client_with_a_damaged_record'], [
+        replace(LIB, 'clients = sorted(self.installed() + self.damaged())', 'clients = self.installed()')]),
+    ('repair-without-reading-what-is-stored', [
+        'tests/test_downloads.py::test_a_repair_of_a_damaged_client_state_also_fetches_damaged_stored_content_again[common]',
+        'tests/test_downloads.py::test_a_repair_of_a_damaged_client_state_also_fetches_damaged_stored_content_again[encoding]'], [
+        replace(LIB, 'self.check_stored = check_stored', 'self.check_stored = False')]),
     ('trust-the-record-of-another-client', [test('library', 'removes_a_client_beside_one_with_a_damaged_record')], [
         replace(LIB, 'for snapshot in (self.state(other.name), self.pending(other.name)):',
                 "for snapshot in (json.loads((other / 'state.json').read_text()), self.pending(other.name)):")]),
