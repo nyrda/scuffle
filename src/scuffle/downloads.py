@@ -153,7 +153,7 @@ class DownloadManager:
         Before the worker starts, so nothing else holds the folder. A failure waits for the next start."""
         try:
             if self.library.exists():
-                with self.library.locked():
+                with self._locked():
                     self.library.settle_build_info()
         except Exception:
             pass            # a damaged client state too, which the client's own jobs report
