@@ -126,7 +126,7 @@ MUTATIONS = [
     ('claim-a-recreated-game-folder', [RECREATED], [
         replace(LIB, 'game = None if system.present(trash) else ', 'game = ')]),
     ('hide-which-folder-blocks', [test('library', 'names_a_folder_that_is_not_the_clients_and_goes_on_without_it')], [
-        replace(LIB, 'flavor = None  ', 'raise  ')]),
+        replace(LIB, 'if not system.present(mark) or not stat.S_ISREG(mark.lstat().st_mode) \\\n                    or mark', 'if mark')]),
     ('forget-a-segment-only-in-memory', [STORE_TESTS + 'cleanup_forgets_a_segment_durably_before_its_file_goes'], [
         replace(STORE, 'synchronous=FULL")\n                try:\n                    self._db.execute("DELETE FROM segments',
                 'synchronous=NORMAL")\n                try:\n                    self._db.execute("DELETE FROM segments')]),

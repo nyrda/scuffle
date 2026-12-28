@@ -342,11 +342,10 @@ class Library:
                 if system.present(snapshot) and json.loads(snapshot.read_text()).get('folder', '').casefold() == folder.casefold():
                     raise LibraryError('Another client owns this folder; uninstall refused')
         if system.present(game):
-            try:
-                flavor = (game / '.flavor.info').read_bytes()
-            except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-                flavor = None       # such as a folder another program made
-            if flavor != flavor_info(code):
+            mark = game / '.flavor.info'
+            # Its type first. Windows refuses to open a folder as it refuses a file it may not read.
+            if not system.present(mark) or not stat.S_ISREG(mark.lstat().st_mode) \
+                    or mark.read_bytes() != flavor_info(code):
                 raise LibraryError(f'{game} does not belong to {catalog.get(code).label}. Move that folder '
                                    'out of the installation folder, then try again')
         return game
