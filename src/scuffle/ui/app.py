@@ -51,6 +51,7 @@ class Situation:
     """What one client is doing right now, read once for a refresh of its page."""
     code: str
     state: dict | None      # its record in the library, when it is installed
+    damaged: bool           # that record is damaged
     job: Job | None
     playable: bool          # Play starts the installed build ahead of its automatic update
     launching: bool         # Scuffle is starting it, or started it and it runs
@@ -397,12 +398,12 @@ class MainWindow(QMainWindow):
     # The client list
 
     def kept_split(self) -> tuple[list[str], dict[str, str]]:
-        """Installed clients, and clients with a download job by the state shown for it.
+        """Installed clients, damaged ones too, and clients with a download job by the state shown for it.
 
         A finished job stays in the download manager until the client's next one, but it
         no longer keeps the client listed.
         """
-        installed = self.library.installed() if self.library else []
+        installed = self.library.installed() + self.library.damaged() if self.library else []
         names = {RUNNING: 'Downloading', QUEUED: 'Queued', PAUSED: 'Paused'}
         failed = {'install': 'Install failed', 'update': 'Update failed', 'verify': 'Needs repair',
                   'repair': 'Repair failed', 'uninstall': 'Uninstall failed'}
@@ -480,6 +481,8 @@ class MainWindow(QMainWindow):
                     'repair': 'Repair failed', 'uninstall': 'Uninstall failed'}[job.kind], 'danger'
         if code in self.phases:
             return self.phases[code], 'active'
+        if self.library and self.library.damage(code):
+            return 'Damaged', 'danger'
         state = self.library.state(code) if self.library else None
         if not state:
             return 'Not installed', ''
@@ -499,8 +502,9 @@ class MainWindow(QMainWindow):
 
     def facts(self, code: str) -> list[tuple[str, str]]:
         state = self.library.state(code) if self.library else None
-        region = REGIONS.get((state or {}).get('region', self.settings.region), '')
-        language = LOCALE_NAMES.get((state or {}).get('locale', self.settings.locale), '')
+        place = state or (self.library.last_place(code) if self.library else {})
+        region = REGIONS.get(place.get('region', self.settings.region), '')
+        language = LOCALE_NAMES.get(place.get('locale', self.settings.locale), '')
         if state:
             day = lambda t: datetime.fromtimestamp(t).strftime('%Y-%m-%d') if t else 'Never'
             facts = [('Version', state['version']), ('Size', size_text(state.get('encoded_bytes', 0))),
@@ -579,6 +583,7 @@ class MainWindow(QMainWindow):
         running = self.games.is_running(code)
         return Situation(
             code=code, state=self.library.state(code) if self.library else None,
+            damaged=bool(self.library and self.library.damage(code)),
             job=self.downloads.job(code) if self.downloads else None,
             playable=self.plays_past_update(code), launching=code in self.phases,
             moving=self.moving() is not None, running=running,
@@ -624,8 +629,7 @@ class MainWindow(QMainWindow):
         if now.running:
             # Before a failed update's retry, since the running game is what failed it.
             return 'Force quit' if now.force else 'Closing…' if code in self.games.closing else 'Close game'
-        if now.failed and job.kind == 'verify':
-            # A failed check is fixed by repairing, not by checking again.
+        if self.repairs(code, job):
             return 'Repair'
         if now.failed:
             return 'Try again'
@@ -644,6 +648,14 @@ class MainWindow(QMainWindow):
             return 'Update'
         # Play signs in first when there is no session, so the button says so.
         return 'Play' if self.accounts.signed_in() else 'Sign in and play'
+
+    def repairs(self, code: str, job: Job | None) -> bool:
+        """Whether what is left to do is a repair: a failed check is fixed by repairing, not by checking
+        again, and only that writes a damaged record again."""
+        if job and job.status == FAILED and job.kind == 'verify':
+            return True
+        idle = not job or job.status == DONE or job.status == FAILED and job.kind != 'uninstall'
+        return bool(idle and self.library and self.library.damage(code))
 
     def download_progress(self, now: Situation) -> tuple[float | None, list[str]]:
         """How far the client's download is, and the lines that say so, the fullest first."""
@@ -666,9 +678,10 @@ class MainWindow(QMainWindow):
     def client_hint(self, now: Situation) -> str:
         """The small print under the client: what installing it involves and what kind of client it is."""
         code, client, hint = now.code, catalog.get(now.code), ''
-        if not now.state and not now.job and self.library and self.library.installed():
+        fresh = not now.state and not now.damaged and not now.job
+        if fresh and self.library and self.library.installed():
             hint = 'Content the installed clients already have is not downloaded again.'
-        if not now.state and not now.job:
+        if fresh:
             if not self.library:
                 hint = 'Choose a folder to install the game, or import a copy of an existing installation.'
             else:
@@ -794,7 +807,8 @@ class MainWindow(QMainWindow):
         failed = [j for j in self.downloads.jobs if j.status == FAILED]
         # A failure stays listed with its reason until it is retried or removed.
         jobs = jobs + failed
-        self.queue_page.show_jobs(jobs, {j.client: catalog.get(j.client).label for j in jobs})
+        self.queue_page.show_jobs(jobs, {j.client: catalog.get(j.client).label for j in jobs},
+                                  {j.client for j in failed if self.repairs(j.client, j)})
         if self.stack.currentWidget() is self.queue_page:
             self.update_tab_order()
         self.sync_timer()
@@ -834,9 +848,21 @@ class MainWindow(QMainWindow):
         self.messages.pop('', None)
         self.show_notice()
 
+    def damage_notice(self) -> str:
+        """What is damaged in the installation folder, for as long as it is."""
+        code = self.selected()
+        if not self.library:
+            return ''
+        if problem := self.library.uninstall_damage():
+            return problem
+        return self.library.damage(code) if code and self.repairs(code, self.downloads.job(code)) else ''
+
     def show_notice(self):
-        message = self.messages.get(self.selected()) or self.messages.get('')
-        if message:
+        damage = self.damage_notice()
+        message = self.messages.get(self.selected()) or (None if damage else self.messages.get(''))
+        if damage and not message:
+            self.client_page.banner.show_message(damage, lasting=True)
+        elif message:
             if message[3] == self.change_install_folder and not self.can_change_install_folder():
                 message = message[:2]
             self.client_page.banner.show_message(*message)
@@ -933,7 +959,7 @@ class MainWindow(QMainWindow):
         self.folder_page.path.setFocus()
 
     def can_change_install_folder(self):
-        return self.library is not None and not self.folder_lock() and not self.library.installed()
+        return self.library is not None and not self.folder_lock() and not self.kept_split()[0]
 
     def change_install_folder(self):
         if self.can_change_install_folder():
@@ -1011,7 +1037,7 @@ class MainWindow(QMainWindow):
         job = self.downloads.job(code)
         if job:
             self.clear_notice(code)
-            self.downloads.enqueue(code, 'repair' if job.status == FAILED and job.kind == 'verify' else job.kind)
+            self.downloads.enqueue(code, 'repair' if self.repairs(code, job) else job.kind)
 
     def primary_action(self):
         code = self.selected()
@@ -1028,9 +1054,12 @@ class MainWindow(QMainWindow):
             return
         if self.moving():
             return              # the button is disabled meanwhile, but a click can be on its way
-        if job and job.status == FAILED:
+        if self.repairs(code, job):
             self.clear_notice(code)
-            self.downloads.enqueue(code, 'repair' if job.kind == 'verify' else job.kind)
+            self.downloads.enqueue(code, 'repair')
+        elif job and job.status == FAILED:
+            self.clear_notice(code)
+            self.downloads.enqueue(code, job.kind)
         elif self.plays_past_update(code):
             self.play(code)
         elif job and job.status in {QUEUED, RUNNING}:
@@ -1096,7 +1125,7 @@ class MainWindow(QMainWindow):
 
     def uninstall_reason(self, code: str) -> str:
         if not self.library or not self.library.state(code):
-            return 'This client is not installed.'
+            return self.library and self.library.damage(code) or 'This client is not installed.'
         if self.moving():
             return 'Wait until the installation folder has moved.'
         if code in self.phases:
@@ -1344,7 +1373,7 @@ class MainWindow(QMainWindow):
         # A new job can bring a hidden client into the list. A finished or removed one can
         # take it out again.
         self.populate()
-        if job.status == DONE and job.kind in {'install', 'update', 'uninstall'}:
+        if job.status == DONE and job.kind in {'install', 'update', 'repair', 'uninstall'}:
             self.updates.behind[job.client] = False
             self.measure_storage()
         if job.status == DONE and job.kind == 'uninstall':

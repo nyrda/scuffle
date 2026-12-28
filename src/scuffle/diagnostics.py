@@ -321,7 +321,7 @@ def clients(settings: Settings, library, updates: dict | None) -> list[str]:
     if library is None or not library.exists():
         return ['None installed']
     lines = []
-    removing = library.uninstalling()
+    removing = library.removing()
     for code in library.installed():
         state = library.state(code) or {}
         parts = [str(state.get('version', 'unknown version')), str(state.get('region', '?')),
@@ -330,8 +330,11 @@ def clients(settings: Settings, library, updates: dict | None) -> list[str]:
         if options is not None and options.active():
             parts.append('own launch options')
         lines.append(f'{name(code)}: {", ".join(parts)}')
+    lines += [f'{name(code)}: damaged record' for code in library.damaged()]
     if removing:
         lines.append(f'{name(removing)}: being uninstalled')
+    if library.uninstall_damage():
+        lines.append('An unfinished uninstall with a damaged record')
     return lines or ['None installed']
 
 

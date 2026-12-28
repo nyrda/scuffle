@@ -460,7 +460,7 @@ def test_a_long_stage_before_the_transfer_reports_its_count_until_bytes_move(man
         def __init__(self, *args, progress, **kwargs):
             self.progress = progress
 
-        def run(self):
+        def run(self, **options):
             self.progress({'stage': 'planned', 'objects': 9, 'encoded_bytes': 100, 'missing_objects': 1,
                            'missing_bytes': 10})
             self.progress({'stage': 'cdn_indexes', 'missing_objects': 1})
@@ -641,7 +641,7 @@ def test_an_import_uses_the_source_clients_region_over_settings_region(managers,
     class DummyUpdater:
         def __init__(self, library, code, client, *, region, **kwargs):
             seen.append((code, region))
-        def run(self):
+        def run(self, **options):
             return {'complete': True}
         def close(self):
             pass
@@ -689,19 +689,141 @@ def damage_state(library, code='wowf', *, without=None, text=None):
     path.write_bytes(text.encode('latin-1'))
 
 
-@pytest.mark.parametrize('damage, detail', [
-    ({'without': 'build_config'}, 'build_config'), ({'text': '{cut sho'}, 'line 1'), ({'text': '\xff'}, 'Error'),
-    pytest.param({'text': '[' * 200_000}, 'RecursionError', id='nested')])
-def test_a_job_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_goes_on(working, damage, detail):
+@pytest.mark.parametrize('kind', ['verify', 'update'])
+@pytest.mark.parametrize('damage', [
+    {'without': 'build_config'}, {'text': '{cut sho'}, {'text': '\xff'}, pytest.param({'text': '[' * 200_000}, id='nested')])
+def test_a_job_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_goes_on(working, damage, kind):
     from test_library import wait_until
     manager = working()
     damage_state(manager.library, **damage)
-    job = manager.enqueue('wowf', 'verify')
+    job = manager.enqueue('wowf', kind)
     assert ended(job) == FAILED
-    assert 'may be damaged' in job.error and detail in job.error
+    assert 'record of Forever is damaged' in job.error and 'state.json. Repair the client' in job.error
     wait_until(lambda: not manager.busy())
     assert ended(manager.enqueue('wow', 'update')) == FAILED         # the next job has its turn
     assert manager.job('wow').error == 'World of Warcraft is not installed'
+
+
+@pytest.mark.parametrize('product, detail', [(b'{cut sho', 'JSONDecodeError'), (b'[]', 'AttributeError')])
+def test_a_job_that_meets_what_nobody_foresaw_fails_in_words_and_the_queue_goes_on(working, product, detail):
+    from test_library import wait_until
+    manager = working()
+    build = manager.client_factory('wowf', 'eu').build
+    build.version['ProductConfig'] = hashlib.md5(product).hexdigest()
+    build.configs[build.version['ProductConfig']] = product
+    job = manager.enqueue('wowf', 'update')
+    assert ended(job) == FAILED and 'may be damaged' in job.error and detail in job.error
+    wait_until(lambda: not manager.busy())
+    assert ended(manager.enqueue('wow', 'update')) == FAILED
+
+
+def test_a_repair_writes_a_damaged_client_state_again_for_the_region_it_was_installed_for(working):
+    manager = working(region='us', locale='deDE')
+    asked, factory = [], manager.client_factory
+    manager.client_factory = lambda code, region: (asked.append(region), factory(code, region))[1]
+    preferences = manager.library.root / '_forever_/WTF/Config.wtf'
+    preferences.write_bytes(b'the choices of the user')
+    damage_state(manager.library, text='{"product": "wowf"}')
+    job = manager.enqueue('wowf', 'repair')
+    assert ended(job) == DONE, job.error
+    state = manager.library.state('wowf')
+    assert asked == ['eu'] and (state['region'], state['locale'], state['version']) == ('eu', 'enUS', '0.0.1.2')
+    assert manager.library.playable('wowf') and preferences.read_bytes() == b'the choices of the user'
+
+
+@pytest.mark.parametrize('name', ['common', 'wow', 'encoding'])
+def test_a_repair_of_a_damaged_client_state_also_fetches_damaged_stored_content_again(working, name):
+    from test_library import corrupt_stored_object
+    manager = working()
+    library = manager.library
+    assert ended(manager.enqueue('wowf', 'update')) == DONE
+    cdn = manager.client_factory('wowf', 'eu')
+    broken = getattr(cdn.build, name)
+    corrupt_stored_object(library.root, broken.ekey)
+    for copy in library.metadata.glob(broken.ekey.hex() + '.*'):
+        copy.unlink()           # the decoded copy beside the store would hide a damaged manifest
+    damage_state(library, text='{}')
+    cdn.metadata_keys.clear(), cdn.fetched_keys.clear()
+    job = manager.enqueue('wowf', 'repair')
+    assert ended(job) == DONE, job.error
+    assert cdn.metadata_keys + cdn.fetched_keys == [broken.ekey]       # and nothing that is whole
+    job = manager.enqueue('wowf', 'verify')
+    assert ended(job) == DONE, job.error
+
+
+def test_an_automatic_update_waits_for_the_game_of_a_client_with_a_damaged_record(working, tmp_path, monkeypatch):
+    from test_library import FixtureCDN, SyntheticBuild, files_of, run_build, wait_until
+    manager = working(auto_update=True)
+    library = manager.library
+    run_build(library.root, FixtureCDN(SyntheticBuild('0.0.2.2', changed=b'retail', product='wow', folder='_retail_'),
+                                       tmp_path / 'retail'), product='wow')
+    damage_state(library, 'wow', text='{}')
+    game = library.root / '_retail_'
+    games = [(7, str(game / 'Wow.exe'), str(game))]
+    monkeypatch.setattr('scuffle.system.running_executables', lambda *names: list(games))
+    stored = files_of(library.root / 'Data')
+    job = manager.enqueue_automatic('wowf', '0.0.1.2')
+    assert ended(job) == PAUSED and job.held
+    assert files_of(library.root / 'Data') == stored and library.state('wowf')['version'] == '0.0.1.1'
+    games.clear()
+    manager.set_playing(False)              # what the window says once its scan finds no game
+    wait_until(lambda: job.status == DONE)
+
+
+def test_a_damaged_client_that_blizzard_no_longer_offers_is_forgotten_by_hand(working, tmp_path):
+    import shutil
+    from scuffle import move
+    from scuffle.ngdp.cdn import CDNError
+    from test_library import FixtureCDN, SyntheticBuild, files_of, info_rows, run_build, wait_until
+
+    class Gone(FixtureCDN):
+        def discover(self):
+            raise CDNError('404')
+
+    manager = working()
+    library, factory = manager.library, manager.client_factory
+    event = SyntheticBuild('0.0.3.3', changed=b'event content', product='wowe1', folder='_event_')
+    run_build(library.root, FixtureCDN(event, tmp_path / 'event'), product='wowe1')
+    manager.client_factory = lambda code, region: Gone(event, tmp_path / 'gone') if code == 'wowe1' else factory(code, region)
+    damage_state(library, 'wowe1', text='{}')
+    game = files_of(library.root / '_event_')
+    job = manager.enqueue('wowe1', 'repair')
+    assert ended(job) == FAILED and '404' in job.error
+    assert 'delete the folder that file is in' in library.damage('wowe1')
+    # As the message says. What the failed repair left behind goes with it.
+    manager.cancel('wowe1')
+    shutil.rmtree(library.client_dir('wowe1'))
+    assert not library.damaged() and files_of(library.root / '_event_') == game
+    wait_until(lambda: not manager.busy())
+    job = manager.enqueue('wowf', 'update')
+    assert ended(job) == DONE and 'deferred' not in job.result.get('cleanup', {}), job.error
+    assert list(info_rows(library)) == ['wowf']
+    move.refuse_busy(library, lambda: False)
+    with library.locked():
+        library.cleanup()
+
+
+def test_a_damaged_uninstall_record_opens_the_queue_and_no_job_starts_by_itself(working):
+    from test_library import files_of
+    first = working()
+    first.shutdown()
+    first._worker.join(10)
+    library = first.library
+    atomic_json(data_dir() / 'downloads.json', {'root': str(library.root), 'jobs': [
+        {'client': 'wowf', 'kind': 'update', 'status': QUEUED, 'error': ''},
+        {'client': 'wow', 'kind': 'update', 'status': QUEUED, 'error': '', 'automatic': True, 'version': '9'}]})
+    library.uninstall_record.write_text('{"code": "wowf"')
+    before = files_of(library.root)
+    manager = working(resume_downloads=True, auto_update=True)
+    assert [(j.client, j.kind, j.status) for j in manager.jobs] == [('wowf', 'update', PAUSED), ('wow', 'update', PAUSED)]
+    assert manager.enqueue_automatic('wow_classic', '1.2.3') is None and not manager.busy()
+    # One the user asks for ends with what to do, and it can be taken off the list again.
+    for kind in ('update', 'uninstall'):
+        manager.cancel('wowf')
+        job = manager.enqueue('wowf', kind)
+        assert ended(job) == FAILED and str(library.uninstall_record) in job.error
+    manager.cancel('wowf')
+    assert manager.job('wowf') is None and files_of(library.root) == before
 
 
 def test_a_move_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_goes_on(working, tmp_path):
@@ -710,7 +832,7 @@ def test_a_move_that_meets_a_damaged_client_state_fails_in_words_and_the_queue_g
     damage_state(manager.library, without='folder')
     task = manager.start_move(str(tmp_path / 'elsewhere'))
     wait_until(lambda: not manager.busy())
-    assert task.status == FAILED and 'may be damaged' in task.error
+    assert task.status == FAILED and 'record of Forever is damaged' in task.error
     assert ended(manager.enqueue('wow', 'update')) == FAILED
 
 

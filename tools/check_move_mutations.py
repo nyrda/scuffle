@@ -42,8 +42,6 @@ MOVED_AWAY = test('a_folder_moved_away_and_linked_back_during_the_deletion_stays
 LINKS_IN = test('a_folder_the_new_one_has_only_as_a_link_into_the_old_one_stays')
 OLD_STATE = test('an_old_folder_whose_client_state_is_damaged_stays_while_its_game_runs')
 COPIED_STATE = test('a_client_state_damaged_in_the_copy_does_not_block_its_removal')
-# States that are JSON of another shape, as pytest names them.
-SHAPES = ('[{"product": "wowf"}]', '[["wowf"]]', '[{"folder": null}]')
 MADE_AGAIN = test('a_new_installation_at_a_place_of_a_dead_move_is_used')
 NO_RECORD = test('an_installation_opens_after_the_user_deleted_the_record_of_its_move')
 READ_ERROR = test('a_marker_that_fails_to_be_read_waits_for_the_next_start')
@@ -194,7 +192,7 @@ MUTATIONS = [
     ('clear-the-marker-of-another-move', CLEARED[1:], [
         replace(MOVE, "    if (read_marker(root) or {}).get('token', token) == token:", '    if True:')]),
     ('fail-after-the-switch', [f'{FAILS_LATE}[{held}]' for held in ('old_marker', 'unreadable', 'folder')], [
-        replace(MOVE, '    except (LibraryError, OSError, *MALFORMED):', '    except LibraryError:'),
+        replace(MOVE, '    except (LibraryError, OSError):\n        return str(root)', '    except LibraryError:\n        return str(root)'),
         replace(MOVE, '            except OSError:\n                done = False', '            except LibraryError:\n                done = False')]),
     ('forget-a-marker-that-cannot-be-read', [f'{FAILS_LATE}[unreadable]'], [
         replace(MOVE, '    except (FileNotFoundError, NotADirectoryError, ValueError):\n        return None\n    return record',
@@ -228,9 +226,7 @@ MUTATIONS = [
     ('delete-data-that-changes-meanwhile', [f'{ARRIVES}[old]'], [
         replace(MOVE, 'if stamp == self.data[name] and (', 'if (')]),
     ('delete-under-a-game-with-a-damaged-state', [OLD_STATE], [
-        replace(MOVE, '            if old:\n                raise\n', '            pass\n')]),
-    ('fail-at-a-state-of-another-shape', [OLD_STATE + shape for shape in SHAPES], [
-        replace(MOVE, '    except (LibraryError, OSError, *MALFORMED):', '    except (LibraryError, OSError, ValueError):')]),
+        replace(MOVE, '    if old and library.damaged():', '    if False:')]),
     ('open-what-another-account-moves', [f'{OTHER_ACCOUNT}[copying]'], [
         replace(MOVE, ' and not _moved_by_another(Path(root)):', ':')]),
     ('mark-the-old-folder-only-once', [f'{OTHER_ACCOUNT}[starting]'], [
@@ -249,9 +245,7 @@ MUTATIONS = [
     ('trust-the-setting-in-memory', [f'{LATE_SAVE}[same]', f'{LATE_SAVE}[other]'], [
         replace(MOVE, ' or same_place(settings_module.Settings.load().root, target):', ':')]),
     ('stop-at-a-damaged-client-state', [COPIED_STATE], [
-        replace(MOVE, '            if old:\n                raise\n', '            raise\n')]),
-    ('stop-at-a-state-of-another-shape', [COPIED_STATE + shape for shape in SHAPES], [
-        replace(MOVE, '        except MALFORMED:\n            if old', '        except ValueError:\n            if old')]),
+        replace(MOVE, '    if old and library.damaged():', '    if library.damaged():')]),
     ('move-while-busy', [REFUSE + '[running-Close World of Warcraft]', REFUSE + '[job-Finish or remove every download]'], [
         replace(MOVE, '            refuse_busy(library, has_jobs)\n', '')]),
     ('move-links-and-mounts', [REFUSE + '[link-link at _retail_/INTERFACE/elsewhere]', REFUSE + '[mount-mounted at]'], [

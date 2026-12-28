@@ -399,6 +399,58 @@ Content is addressed by encoding key. A key needed by several clients is
 stored once. Cleanup removes keys no installed client references and compacts
 the affected segments.
 
+### Damaged records
+
+A power loss, a full disk or a failing one can leave a record in `.scuffle` cut
+short or as something else. `library.py` decides that in one place, where it
+reads the record: `state.json` and `uninstall.json` have to hold everything that
+is read from them, in the right types, and a client's `state.json` has to name
+that client. The check is no stricter than what an install writes, so an empty
+column in a row Blizzard publishes damages nothing. Everything else sees a usable
+record or none. A file that cannot be read is no damaged one, and its error stops
+the work. An update builds `.build.info` before it replaces the first file, so
+nothing it reads of other clients can stop it halfway.
+
+A client whose `state.json` is damaged is neither installed nor absent.
+`Library.state` has nothing for it and `installed` leaves it out. `damaged` lists
+it, and `damage` names the client and the file.
+
+- Other clients play and update as before. Their updates carry on, since
+  refusing them would let one damaged file hold every client back. The damaged
+  client keeps the row it has in `.build.info`. Cleanup refuses until the client
+  is repaired, so none of its content goes.
+- The window lists it as Damaged and offers **Repair**. That installs the
+  published build over the files that are there. There is no installed build to
+  verify, so the repair reads every stored object of the published build and
+  downloads only what is missing or damaged. Settings and addons stay. The region and language come
+  from its row in `.build.info`, or from the settings without one. Verify and
+  update fail with the reason, since only a repair or an install writes the
+  record again.
+- A client Blizzard no longer offers cannot be repaired, and an uninstall needs
+  the record. The message therefore also says how to let go of the client by
+  hand: delete its folder below `.scuffle/clients`. Its row then goes with the
+  next change, its content with the next cleanup, and its game folder stays.
+- Without the record, its game is any that runs from a folder with the client's
+  `.flavor.info`, or from one whose mark cannot tell and that no other record
+  names. The window shows such a game and can close it, and automatic updates
+  wait for it, since it uses the same store. A repair also looks in the folder
+  it installs into. The installation folder does not move before the repair. No
+  other product is installed into a folder with the client's `.flavor.info`.
+
+A damaged `uninstall.json` names no client that could be trusted, and files may
+be half moved. No client is hidden then, and `Library.locked` refuses, so
+nothing in the folder is deleted, written or updated, apart from the helper
+files SQLite makes when a database is read. The queue opens without starting a
+job by itself. The window says on every client's page where the file is and what
+to do by hand: move the trash away first, since it can hold the settings and the
+next operation without a record deletes it, then delete the file. The client can
+then be uninstalled or repaired like any other. Starting a game stays possible,
+since that takes no lock.
+
+A damaged `pending.json`, also one without a phase Scuffle writes, counts as an
+update that has begun to replace files. The client is not playable until an update
+has finished, however often one is paused before that.
+
 ### Storing objects
 
 A client has about a million objects of about 80 KB, so per-object costs set
@@ -1387,11 +1439,10 @@ paused unless `resume_downloads` is enabled. Failures remain visible. Progress
 is read from the pending plan and stored-object inventory, never from saved UI
 counters. Missing or unreadable plans leave progress unknown until resume.
 
-A job or a move that meets an error Scuffle did not foresee, such as a client's
-`state.json` without a build, fails with a message like any other, and the queue
-goes on. So does one that finds that file cut short, and an automatic update after
-which the settings cannot be saved. A damaged client state does not keep the
-queue from opening either.
+A job or a move that meets an error Scuffle did not foresee, such as a product
+configuration of another shape, fails with a message like any other, and the queue
+goes on. So does an automatic update after which the settings cannot be saved. A
+damaged record of the installation does not keep the queue from opening either.
 
 Only the first install into a folder creates an installation. Once the queue has
 seen one there, a folder without it means that its drive is away, perhaps with
@@ -1434,8 +1485,8 @@ writes the new configurations to `Data/config`, then `.build.info`, then the
 client's state, in the order an update activates. A crash in between leaves
 `.build.info` ahead of the state. The download manager rewrites it from the
 installed states when it opens the folder, before its worker starts, without
-the network and whatever Blizzard publishes by then. A damaged client state
-leaves the file as it is. The refresh runs after the update
+the network and whatever Blizzard publishes by then. A client with a damaged
+state keeps its row. The refresh runs after the update
 check has posted its answer, for the folder that check read, through
 `DownloadManager.refresh_published`, which takes the folder only between jobs
 and keeps the worker from starting one meanwhile. A busy queue, a pending

@@ -5,7 +5,7 @@ import threading
 
 from PySide6.QtCore import Signal
 
-from .. import move
+from .. import catalog, move
 from ..downloads import DONE, FAILED, MoveTask
 from ..library import Library, LibraryError
 from ..settings import Settings
@@ -46,6 +46,10 @@ class MoveFlow(Part):
             return 'Close the game before moving the installation folder.'
         if window.downloads and any(j.status != DONE for j in window.downloads.jobs):
             return 'Finish or remove every download before moving the installation folder.'
+        if window.library and window.library.uninstall_damage():
+            return 'The record of an unfinished uninstall is damaged. A client\'s page says what to do.'
+        for code in window.library.damaged() if window.library else []:
+            return f'Repair {catalog.get(code).label} before moving the installation folder.'
         return ''
 
     def update_button(self) -> None:

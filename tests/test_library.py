@@ -51,6 +51,14 @@ def md5(value):
     return hashlib.md5(value).digest()
 
 
+def client_record(product="wowf", folder="_forever_", version="0.0.1.1"):
+    """What Scuffle records of an installed client, for tests that need no files of it."""
+    return {"product": product, "version": version, "region": "eu", "locale": "enUS", "folder": folder,
+            "build_config": "ab" * 16, "cdn_config": "cd" * 16,
+            "version_record": {"BuildConfig": "ab" * 16, "CDNConfig": "cd" * 16, "VersionsName": version},
+            "cdn_record": {"Path": "tpr/wow", "Hosts": "fixture.invalid"}}
+
+
 @dataclass(frozen=True)
 class Object:
     decoded: bytes
@@ -719,7 +727,7 @@ def test_game_running_detects_windows_executable_argument_by_process_working_dir
     (unrelated / "_forever_").mkdir(parents=True)
     for folder in (root, unrelated):
         (folder / ".scuffle/clients/wowf").mkdir(parents=True)
-        (folder / ".scuffle/clients/wowf/state.json").write_text('{"folder": "_forever_"}')
+        (folder / ".scuffle/clients/wowf/state.json").write_text(json.dumps(client_record()))
     process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)",
          r"S:\wow-forever-native\_forever_\Wow.exe"],
@@ -1054,18 +1062,19 @@ def test_a_client_installed_from_discovery_is_listed_by_the_library(tmp_path):
     run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "cache"))
     clients = root / ".scuffle/clients"
     (clients / "wowe1").mkdir()
-    (clients / "wowe1/state.json").write_text((clients / "wowf/state.json").read_text())
+    (clients / "wowe1/state.json").write_text(json.dumps(client_record("wowe1", "_event_")))
     (clients / "not-a-product").mkdir()
     (clients / "not-a-product/state.json").write_text("{}")
     assert Library(root).installed() == ["wowe1", "wowf"]
 
 
-def test_a_paused_update_reserves_the_folder_it_moves_into(tmp_path):
+@pytest.mark.parametrize("record", [{"phase": "downloading"}, {"phase": "act"}, {}, {"phase": "preparing", "replacing": 1}])
+def test_an_unfinished_update_reserves_the_folder_it_moves_into(tmp_path, record):
     root = tmp_path / "install"
     run_build(root, FixtureCDN(SyntheticBuild(changed=b"forever content"), tmp_path / "forever-cache"))
     # Forever is installed and has an unfinished update that targets another folder.
     pending = root / ".scuffle/clients/wowf/pending.json"
-    pending.write_text(json.dumps({"phase": "downloading", "folder": "_moved_"}))
+    pending.write_text(json.dumps(record | {"folder": "_moved_"}))
     event = SyntheticBuild("0.0.2.2", changed=b"event content", product="wowe1", folder="_moved_")
     with pytest.raises(UpdateError, match="_moved_, which Forever already uses"):
         run_build(root, FixtureCDN(event, tmp_path / "event-cache"), product="wowe1")
@@ -1777,7 +1786,7 @@ def test_cleanup_refuses_when_an_installed_client_is_missing_its_plan(tmp_path):
     library.create()
     client = library.client_dir("wow")
     client.mkdir(parents=True)
-    (client / "state.json").write_text(json.dumps({"version": "12.0.0.1", "folder": "_retail_"}))
+    (client / "state.json").write_text(json.dumps(client_record("wow", "_retail_")))
     with library.locked():
         with pytest.raises(LibraryError, match="missing its install plan"):
             library.cleanup()
@@ -1872,13 +1881,16 @@ def test_an_unfinished_update_leaves_the_installed_build_playable_until_it_repla
     assert library.playable("wowf") is playable
 
 
-def test_a_retry_of_an_interrupted_activation_is_never_playable(tmp_path):
-    from scuffle.library import Cancelled, atomic_json
+@pytest.mark.parametrize("record", [
+    '{"phase": "activating"}', "{}", '{"phase": null}', '{"phase": "act"}', '{"phase": "preparing", "replacing": "yes"}', '{"ph'])
+def test_a_retry_of_an_activation_that_was_or_may_have_been_interrupted_is_never_playable(tmp_path, record):
+    from scuffle.library import Cancelled
     root = tmp_path / "install"
     run_build(root, FixtureCDN(SyntheticBuild(), tmp_path / "first"))
     library = Library(root)
     # A crash while files were replaced, then a retry that pauses before it activates again.
-    atomic_json(library.client_dir("wowf") / "pending.json", {"phase": "activating"})
+    (library.client_dir("wowf") / "pending.json").write_text(record)
+    assert not library.playable("wowf")
     planning = []
     with pytest.raises(Cancelled):
         run_build(root, FixtureCDN(SyntheticBuild("0.0.1.2", changed=b"version two"), tmp_path / "second"),
@@ -1984,3 +1996,260 @@ def test_a_refresh_interrupted_after_build_info_is_settled_at_the_next_start_wit
             assert updater.verify()["ok"]
     finally:
         manager.shutdown()
+
+
+# Cut short, no JSON at all, JSON of another shape, and records that lack something or hold another type.
+DAMAGED_STATES = {
+    'empty': b'', 'cut': b'{"product": "wow", "vers', 'bytes': b'\xff\xfe', 'list': b'[1]', 'null': b'null',
+    'nested': b'[' * 200_000, 'product_only': b'{"product": "wow"}',
+    'no_build': json.dumps({k: v for k, v in client_record('wow', '_retail_').items() if k != 'build_config'}).encode(),
+    'no_hosts': json.dumps(client_record('wow', '_retail_') | {'cdn_record': {'Path': 'tpr/wow'}}).encode(),
+    'files': json.dumps(client_record('wow', '_retail_') | {'managed_files': [1]}).encode(),
+    'size': json.dumps(client_record('wow', '_retail_') | {'encoded_bytes': '5'}).encode(),
+    'another_product': json.dumps(client_record('wowf', '_retail_')).encode(),
+    'another_client': json.dumps(client_record()).encode(),
+    'no_text': json.dumps(client_record('wow', '_retail_') | {'cdn_record': {'Path': 'a', 'Hosts': '\ud800'}}).encode(),
+    'two_columns': json.dumps(client_record('wow', '_retail_') | {'keyring': 'ab|cd'}).encode(),
+    'no_date': json.dumps(client_record('wow', '_retail_') | {'updated_at_unix': 10 ** 30}).encode()}
+
+
+def files_of(root):
+    """Every file but the lock, which is only opened."""
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob('*')
+            if path.is_file() and path.name != 'library.lock'}
+
+
+def info_rows(library):
+    return {row['Product']: row for row in parse_psv((library.root / '.build.info').read_bytes())}
+
+
+@pytest.mark.parametrize('damage', DAMAGED_STATES)
+def test_an_update_goes_on_beside_a_client_with_a_damaged_record(uninstall_pair, tmp_path, damage):
+    library, _, retail = uninstall_pair
+    state = library.client_dir('wow') / 'state.json'
+    state.write_bytes(DAMAGED_STATES[damage])
+    row = info_rows(library)['wow']
+    result = run_build(library.root, FixtureCDN(SyntheticBuild('0.0.1.2', changed=b'version two'), tmp_path / 'update'))
+    assert result['version'] == '0.0.1.2' and library.state('wowf')['version'] == '0.0.1.2'
+    assert library.playable('wowf') and library.pending('wowf') is None
+    assert library.installed() == ['wowf'] and library.damaged() == ['wow']
+    assert 'World of Warcraft' in library.damage('wow') and str(state) in library.damage('wow')
+    # The damaged client keeps its row and its content, and its record stays for the user to look at.
+    assert info_rows(library)['wow'] == row and info_rows(library)['wowf']['Version'] == '0.0.1.2'
+    assert state.read_bytes() == DAMAGED_STATES[damage]
+    with library.locked(), pytest.raises(UpdateError, match='record of World of Warcraft is damaged'):
+        library.cleanup(threshold=0.0)
+    with CascStore(library.root) as store:
+        assert store.has(retail.changed.ekey)
+    with updater_for(library.root, FixtureCDN(retail, tmp_path / 'verify')) as updater:
+        assert updater.verify()['ok']
+
+
+@pytest.mark.skipif(sys.platform == 'win32' or os.geteuid() == 0, reason='Needs files this user cannot read')
+def test_a_table_that_cannot_be_read_stops_an_update_before_it_replaces_a_file(uninstall_pair, tmp_path):
+    library, _, _ = uninstall_pair
+    (library.client_dir('wow') / 'state.json').write_text('{}')
+    table, game = library.root / '.build.info', files_of(library.root / '_forever_')
+    update = FixtureCDN(SyntheticBuild('0.0.1.2', changed=b'version two'), tmp_path / 'update')
+    table.chmod(0)
+    try:
+        with pytest.raises(PermissionError, match='build.info'):
+            run_build(library.root, update)
+    finally:
+        table.chmod(0o600)
+    assert library.playable('wowf') and files_of(library.root / '_forever_') == game
+    run_build(library.root, update)
+    assert library.state('wowf')['version'] == '0.0.1.2' and list(info_rows(library)) == ['wow', 'wowf']
+
+
+@pytest.mark.parametrize('row, column', [('cdn', 'Hosts'), ('cdn', 'Path'), ('version', 'VersionsName')])
+def test_a_record_of_what_blizzard_published_with_an_empty_column_is_no_damaged_one(tmp_path, row, column):
+    from scuffle.library import refresh_published
+    root, build = tmp_path / 'install', SyntheticBuild()
+    library = Library(root)
+    run_build(root, FixtureCDN(build, tmp_path / 'first'))
+    getattr(build, row)[column] = ''
+    if row == 'cdn':        # a new version text alone is not recorded
+        with library.locked():
+            assert refresh_published(library, 'wowf', FixtureCDN(build, tmp_path / 'refresh'))
+        assert library.state('wowf')['cdn_record'][column] == '' and library.playable('wowf')
+    run_build(root, FixtureCDN(build, tmp_path / 'again'))
+    assert library.state('wowf')[f'{row}_record'][column] == ''
+    assert library.playable('wowf') and not library.damaged()
+
+
+def test_a_client_with_a_damaged_record_is_installed_again_over_its_files(uninstall_pair, tmp_path):
+    library, _, retail = uninstall_pair
+    game = library.root / '_retail_'
+    (game / 'WTF/Config.wtf').write_bytes(b'the choices of the user')
+    (game / 'INTERFACE/AddOns').mkdir(parents=True)
+    (game / 'INTERFACE/AddOns/mine.lua').write_bytes(b'addon')
+    before, state = files_of(game), library.state('wow')
+    (library.client_dir('wow') / 'state.json').write_text('{"product": "wow"}')
+    assert library.last_place('wow') == {'region': 'eu', 'locale': 'enUS'}
+    cdn = FixtureCDN(retail, tmp_path / 'again')
+    run_build(library.root, cdn, product='wow')
+    assert not cdn.fetched_keys and files_of(game) == before
+    assert not library.damaged() and library.installed() == ['wow', 'wowf'] and library.playable('wow')
+    assert library.state('wow') | {'updated_at_unix': 0} == state | {'updated_at_unix': 0}
+    with library.locked():
+        library.cleanup()
+
+
+def test_a_client_with_a_damaged_record_is_not_written_while_its_game_runs(uninstall_pair, tmp_path, monkeypatch):
+    library, _, _ = uninstall_pair
+    (library.client_dir('wow') / 'state.json').write_text('{}')
+    game = library.root / '_retail_'
+    monkeypatch.setattr('scuffle.system.running_executables', lambda *names: [(7, str(game / 'Wow.exe'), str(game))])
+    before = files_of(game)
+    newer = SyntheticBuild('0.0.2.3', changed=b'retail three', product='wow', folder='_retail_')
+    with pytest.raises(UpdateError, match='Close World of Warcraft'):
+        run_build(library.root, FixtureCDN(newer, tmp_path / 'newer'), product='wow')
+    assert files_of(game) == before
+
+
+@pytest.mark.parametrize('mark', ['kept', 'damaged', 'gone', 'another'])
+def test_the_running_game_of_a_client_with_a_damaged_record_is_found_by_the_mark_of_its_folder(
+        uninstall_pair, monkeypatch, mark):
+    library, _, _ = uninstall_pair
+    game = library.root / '_retail_'
+    running = [(7, str(game / 'Wow.exe'), str(game))]
+    monkeypatch.setattr('scuffle.system.running_executables', lambda *names: running)
+    monkeypatch.setattr('scuffle.system.game_processes', lambda path: [7] if path == game / 'Wow.exe' else [])
+    (library.client_dir('wow') / 'state.json').write_text('{}')
+    (library.root / 'notes.txt').write_text('of the user')
+    if mark == 'gone':
+        (game / '.flavor.info').unlink()
+    elif mark != 'kept':
+        (game / '.flavor.info').write_bytes(b'\xff\0' if mark == 'damaged' else b'Product Flavor!STRING:0\nwowt\n')
+    if mark == 'another':
+        assert library.running_games() == [] and library.game_processes('wow') == (None, [])
+        return
+    assert library.running_games() == ['wow'] and library.game_processes('wow') == (game / 'Wow.exe', [7])
+    # The folder of a client with a whole record is never taken for the damaged one's.
+    game = library.root / '_forever_'
+    running[:] = [(7, str(game / 'Wow.exe'), str(game))]
+    (game / '.flavor.info').unlink()
+    assert library.running_games() == ['wowf']
+    running.clear()
+    assert library.running_games() == []
+
+
+@pytest.mark.skipif(sys.platform == 'win32' or not hasattr(os, 'geteuid') or os.geteuid() == 0,
+                    reason='needs a folder this user may not list')
+def test_a_folder_the_user_may_not_list_does_not_hide_which_games_run(uninstall_pair, monkeypatch):
+    library, _, _ = uninstall_pair
+    game = library.root / '_retail_'
+    monkeypatch.setattr('scuffle.system.running_executables', lambda *names: [(7, str(game / 'Wow.exe'), str(game))])
+    (library.client_dir('wow') / 'state.json').write_text('{}')
+    lost = library.root / 'lost+found'
+    lost.mkdir(mode=0)
+    try:
+        assert library.running_games() == ['wow']
+    finally:
+        lost.chmod(0o700)
+
+
+def test_no_product_is_installed_over_the_folder_of_a_client_with_a_damaged_record(uninstall_pair, tmp_path):
+    library, _, _ = uninstall_pair
+    (library.client_dir('wow') / 'state.json').write_text('{}')
+    before = files_of(library.root / '_retail_')
+    event = SyntheticBuild('0.0.3.3', changed=b'event content', product='wowe1', folder='_retail_')
+    with pytest.raises(UpdateError, match='_retail_, which World of Warcraft already uses'):
+        run_build(library.root, FixtureCDN(event, tmp_path / 'event-cache'), product='wowe1')
+    assert files_of(library.root / '_retail_') == before
+
+
+@pytest.mark.parametrize('text', ['', '{"folder": 5}', '{"phase": "downl'])
+def test_a_damaged_record_of_an_update_is_no_playable_client_and_the_next_update_settles_it(
+        uninstall_pair, tmp_path, text):
+    library, _, retail = uninstall_pair
+    pending = library.client_dir('wow') / 'pending.json'
+    pending.write_text(text)
+    assert not library.playable('wow') and library.playable('wowf')
+    run_build(library.root, FixtureCDN(SyntheticBuild('0.0.1.2', changed=b'version two'), tmp_path / 'update'))
+    assert library.playable('wowf') and pending.read_text() == text
+    run_build(library.root, FixtureCDN(retail, tmp_path / 'again'), product='wow')
+    assert library.playable('wow') and not pending.exists()
+
+
+def test_uninstall_goes_on_beside_a_client_with_a_damaged_record(interrupted_uninstall):
+    library, trash = interrupted_uninstall
+    state = library.client_dir('wow') / 'state.json'
+    state.write_text('[1]')
+    retail = files_of(library.root / '_retail_')
+    with library.locked():
+        assert 'record of World of Warcraft is damaged' in library.recovered_uninstall['cleanup']['deferred']
+    assert not library.uninstall_record.exists() and not trash.exists()
+    assert list(info_rows(library)) == ['wow'] and files_of(library.root / '_retail_') == retail
+
+
+def test_uninstall_removes_a_client_beside_one_with_a_damaged_record(uninstall_pair):
+    library, _, retail = uninstall_pair
+    (library.client_dir('wow') / 'state.json').write_text('{"folder": 5}')
+    before = files_of(library.root / '_retail_')
+    with library.locked():
+        library.uninstall('wowf')
+        with pytest.raises(UpdateError, match='record of World of Warcraft is damaged'):
+            library.uninstall('wow')
+    assert not (library.root / '_forever_').exists() and files_of(library.root / '_retail_') == before
+    with CascStore(library.root) as store:
+        assert store.has(retail.changed.ekey)
+
+
+DAMAGED_UNINSTALLS = ['', '{}', '[]', '{"code": "wowf"', '{"code": "wowf"}',
+                      json.dumps({'code': 'wowf', 'folder': '_forever_', 'token': '../..', 'keep_settings': True}),
+                      json.dumps({'code': 'wowf', 'folder': '_forever_', 'token': 'ab' * 16})]
+
+
+@pytest.mark.parametrize('text', DAMAGED_UNINSTALLS)
+def test_uninstall_with_a_damaged_record_changes_nothing_until_the_user_settled_it(interrupted_uninstall, tmp_path, text):
+    library, trash = interrupted_uninstall
+    settings = (trash / 'WTF/Config.wtf').read_bytes()
+    library.uninstall_record.write_text(text)
+    before = files_of(library.root)
+    # Which client it was would be a guess, so all of them show and none can be changed.
+    assert library.installed() == ['wow', 'wowf'] and library.state('wow') and library.removing() is None
+    assert str(library.uninstall_record) in library.uninstall_damage()
+    for change in (library.locked().__enter__, library.uninstalling):
+        with pytest.raises(UpdateError, match='unfinished uninstall is damaged'):
+            change()
+    assert files_of(library.root) == before
+    # As the message says: the trash to a safe place, then the record.
+    trash.rename(tmp_path / 'safe')
+    library.uninstall_record.unlink()
+    with library.locked():
+        library.uninstall('wowf')
+    assert library.installed() == ['wow'] and not library.client_dir('wowf').exists()
+    assert (tmp_path / 'safe/WTF/Config.wtf').read_bytes() == settings
+
+
+@pytest.mark.skipif(sys.platform == 'win32' or os.geteuid() == 0, reason='Needs files this user cannot read')
+def test_a_record_that_cannot_be_read_is_no_damaged_one(uninstall_pair):
+    library, _, _ = uninstall_pair
+    for path, look in [(library.client_dir('wow') / 'state.json', library.damaged),
+                       (library.client_dir('wow') / 'state.json', library.installed),
+                       (library.client_dir('wow') / 'pending.json', lambda: library.pending('wow')),
+                       (library.uninstall_record, library.uninstall_damage)]:
+        kept = path.read_bytes() if path.exists() else None
+        path.write_bytes(kept or b'{}')
+        path.chmod(0)
+        try:
+            with pytest.raises(PermissionError):
+                look()
+        finally:
+            path.chmod(0o600)
+            path.write_bytes(kept) if kept else path.unlink()
+
+
+def test_the_command_line_lists_a_damaged_client_and_says_what_helps(uninstall_pair, tmp_path, capsys):
+    from scuffle import cli
+    library, _, _ = uninstall_pair
+    state = library.client_dir('wow') / 'state.json'
+    state.write_text('{"product": "wow"}')
+    cli.main(['--root', str(library.root), 'clients'])
+    rows = {row['client']: row for row in json.loads(capsys.readouterr().out)}
+    assert (rows['wow']['damaged'], rows['wow']['installed']) == (True, None)
+    assert (rows['wowf']['damaged'], rows['wowf']['installed']) == (False, '0.0.1.1')
+    with pytest.raises(UpdateError, match='record of World of Warcraft is damaged.*state.json'):
+        cli.main(['--root', str(library.root), 'verify', 'wow'])

@@ -1692,7 +1692,7 @@ def test_a_running_game_closes_and_shift_turns_the_button_into_force_quit(qt, wi
     installed(window, monkeypatch, ['wow'])
     # A game Scuffle did not start counts too, such as one left from an earlier window.
     monkeypatch.setattr(window.library, 'running', lambda code, processes=None: code == 'wow')
-    monkeypatch.setattr(window.library, 'game_processes', lambda code: [4242])
+    monkeypatch.setattr(window.library, 'game_processes', lambda code: (None, [4242]))
     window.games.seen = window.games.scan(window.library)      # as the background scan finds it
     results, calls = [NO_WINDOW, ASKED, ASKED], []
 
@@ -2162,7 +2162,7 @@ def test_a_game_that_quits_unexpectedly_notifies(qt, window, tmp_path, monkeypat
     window.settings.root = str(tmp_path / 'games')
     window.open_library()
     installed(window, monkeypatch, ['wow'])
-    monkeypatch.setattr(window.library, 'game_processes', lambda code: [4242])
+    monkeypatch.setattr(window.library, 'game_processes', lambda code: (None, [4242]))
     release = threading.Event()
 
     errors = tmp_path / 'games/_retail_/Errors'
@@ -3263,6 +3263,7 @@ def test_recovering_a_library_keeps_import_open_for_the_other_clients(qt, window
     library.create()
     atomic_json(library.client_dir('wow') / 'state.json', {
         'product': 'wow', 'version': '1.0', 'region': 'eu', 'locale': 'enUS', 'folder': '_retail_',
+        'build_config': 'ab', 'cdn_config': 'cd',
         'version_record': {'BuildConfig': 'ab', 'CDNConfig': 'cd', 'VersionsName': '1.0'},
         'cdn_record': {'Path': 'test', 'Hosts': 'test'},
     })
@@ -3524,3 +3525,121 @@ def test_xinput_only_the_transition_to_pressed_counts(qt, monkeypatch):
     assert not list(pads.presses())
     pads.close()
     assert not list(pads.presses())
+
+
+@pytest.fixture
+def records(window, tmp_path, monkeypatch):
+    """A window on a folder with Retail and Forever, whose queue only keeps what it is asked for."""
+    from scuffle.downloads import DownloadManager
+    from scuffle.library import Library, atomic_json
+    from test_library import client_record
+    monkeypatch.setattr(DownloadManager, '_run', lambda self: None)
+    # Of every window, since the thread of a check can outlive the test and what protects the user's folders.
+    monkeypatch.setattr(type(window.updates), 'check', lambda self: None)
+    library = Library(tmp_path / 'games')
+    library.create()
+    atomic_json(library.client_dir('wow') / 'state.json', client_record('wow', '_retail_', '12.0.5.66741'))
+    atomic_json(library.client_dir('wowf') / 'state.json', client_record())
+    with library.locked():
+        library.write_build_info()
+    window.settings.root = str(library.root)
+    return library
+
+
+@pytest.mark.parametrize('text', ['{"product": "wowf"}', '{}', '[1]', '{"prod'])
+def test_a_client_with_a_damaged_record_says_so_and_repair_is_its_way_out(qt, window, records, text):
+    from scuffle.downloads import FAILED
+    path = records.client_dir('wowf') / 'state.json'
+    path.write_text(text)
+    window.settings.region = 'us'
+    window.open_library()
+    window.populate()
+    window.refresh()
+    assert window.client_list.rows['wow'].status.text() == 'Ready · 12.0.5.66741'
+    assert window.client_list.rows['wowf'].status.text() == 'Damaged'
+    assert window.kept_split()[0] == ['wow', 'wowf']        # listed as an installed client is, also an optional one
+    window.client_list.select('wowf')
+    window.refresh()
+    page = window.client_page
+    assert page.primary.text() == 'Repair' and page.primary.isEnabled() and not page.import_button.isVisible()
+    assert page.banner.isVisible() and str(path) in page.banner.text.text()
+    assert not page.banner.close_button.isVisible()             # it stays until it is repaired
+    assert ('Region', 'Europe') in window.facts('wowf') and not window.can_change_install_folder()
+    assert window.move_flow.reason() == 'Repair Forever before moving the installation folder.'
+    page.primary.click()
+    job = window.downloads.job('wowf')
+    assert job.kind == 'repair' and not page.banner.isVisible()
+    # An update that met the damage is not tried again. What helps is offered on both pages.
+    for press in (page.primary.click, lambda: window.retry_or_resume('wowf')):
+        window.downloads.remove('wowf')
+        job = window.downloads.enqueue('wowf', 'update')
+        job.status, job.error = FAILED, records.damage('wowf')
+        window.on_job(job)
+        assert page.primary.text() == 'Repair' and window.queue_page.cards['wowf']['toggle'].text() == 'Repair'
+        press()
+        assert window.downloads.job('wowf').kind == 'repair'
+    window.client_list.select('wow')
+    window.refresh()
+    assert page.primary.text() != 'Repair' and not page.banner.isVisible()
+
+
+def test_the_game_of_a_client_with_a_damaged_record_shows_and_can_be_closed(qt, window, records, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from scuffle import system
+    from scuffle.library import flavor_info
+    from scuffle.runtime.game import ASKED
+    from test_library import wait_until
+    game = records.root / '_forever_/Wow.exe'
+    game.parent.mkdir()
+    game.write_bytes(b'')
+    (game.parent / '.flavor.info').write_bytes(flavor_info('wowf'))
+    (records.client_dir('wowf') / 'state.json').write_text('{}')
+    monkeypatch.setattr(system, 'running_executables', lambda *names: [(4242, str(game), str(game.parent))])
+    monkeypatch.setattr(system, 'game_processes', lambda path: [4242] if path == game else [])
+    monkeypatch.setattr(QApplication, 'queryKeyboardModifiers', staticmethod(lambda: Qt.NoModifier))
+    closed = []
+    runtime = SimpleNamespace(close=lambda path, processes, *, force=False: closed.append((path, processes)) or ASKED)
+    monkeypatch.setattr(window, 'launcher', lambda: SimpleNamespace(runtime=runtime))
+    window.open_library()
+    window.populate()
+    window.games.seen = window.games.scan(window.library)
+    window.client_list.select('wowf')
+    window.refresh()
+    page = window.client_page
+    assert window.client_list.rows['wowf'].status.text() == 'Running'
+    assert page.primary.text() == 'Close game' and 'is damaged' in page.banner.text.text()
+    page.primary.click()
+    wait_until(lambda: closed)
+    assert closed == [(game, [4242])]
+
+
+def test_a_shortcut_to_a_client_with_a_damaged_record_opens_its_page(qt, window, records):
+    (records.client_dir('wowf') / 'state.json').write_text('{}')
+    window.open_library()
+    window.populate()
+    window.client_list.select('wow')
+    window.start_requests.play_shortcut('wowf', None)
+    assert window.selected() == 'wowf' and 'is damaged' in window.banner.text.text() and not window.phases
+
+
+@pytest.mark.parametrize('text', ['{}', '[]', '{"code": "wo'])
+def test_the_window_opens_with_a_damaged_uninstall_record_and_says_where_it_is(qt, window, records, text):
+    from scuffle.ui import app as ui
+    records.uninstall_record.write_text(text)
+    window.settings.save()
+    opened = ui.MainWindow()
+    try:
+        opened.show()
+        for code in ('wow', 'wowf'):
+            opened.client_list.select(code)
+            opened.refresh()
+            assert opened.banner.isVisible() and str(records.uninstall_record) in opened.banner.text.text()
+        assert not opened.downloads.jobs and records.uninstall_record.read_text() == text
+        assert 'unfinished uninstall is damaged' in opened.move_flow.reason()
+        records.uninstall_record.unlink()
+        opened.refresh()
+        assert 'uninstall' not in opened.banner.text.text() or not opened.banner.isVisible()
+    finally:
+        opened.close()

@@ -90,7 +90,7 @@ class Games(Part):
     def close(self, code: str, *, force: bool = False) -> None:
         window = self.window
         events.log.info('closing %s%s, as the user asked', code, ' by force' if force else '')
-        executable, processes = window.library.executable(code), window.library.game_processes(code)
+        executable, processes = window.library.game_processes(code)
         if force:
             self.forced.add(code)       # its exit is not a crash
         else:

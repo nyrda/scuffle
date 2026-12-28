@@ -31,7 +31,7 @@ def progress(event: dict) -> None:
 
 
 def updater(library: Library, code: str, args, settings: Settings | None = None) -> Updater:
-    state = library.state(code) or {}
+    state = library.state(code) or library.last_place(code)
     seed = getattr(args, 'seed_from', None)
     fallback_region = settings.region if settings else 'eu'
     fallback_locale = settings.locale if settings else 'enUS'
@@ -173,7 +173,8 @@ def run(args):
     if args.command == 'clients':
         from . import discovery
         discovery.restore(cache_dir(), settings.region)
-        installed = library.installed() if library.exists() else []
+        damaged = library.damaged() if library.exists() else []
+        installed = library.installed() + damaged if library.exists() else []
         codes = [c.code for c in catalog.clients()]
         rows = []
         for client in catalog.clients() + [catalog.get(code) for code in installed if code not in codes]:
@@ -182,7 +183,7 @@ def run(args):
             rows.append({'client': client.code, 'label': client.label, 'category': client.category,
                          'test': client.test, 'published': release.version if release else None,
                          'installed': state['version'] if state else None,
-                         'folder': state['folder'] if state else None})
+                         'folder': state['folder'] if state else None, 'damaged': client.code in damaged})
         print(json.dumps(rows, indent=2))
         return
     if args.command == 'install':
@@ -190,7 +191,7 @@ def run(args):
             raise LibraryError('Import from a folder outside the Scuffle installation folder')
         library.create()
     elif library.state(args.client) is None:
-        raise LibraryError(f'{catalog.get(args.client).label} is not installed')
+        raise LibraryError(library.absence(args.client))
     with library.locked():
         job = updater(library, args.client, args, settings)
         try:

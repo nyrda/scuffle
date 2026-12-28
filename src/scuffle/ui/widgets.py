@@ -355,7 +355,8 @@ class Banner(QFrame):
         self.hide()
 
     def show_message(self, text: str, kind: str = 'error', action: str = '',
-                     callback: Callable[[], None] | None = None) -> None:
+                     callback: Callable[[], None] | None = None, *, lasting: bool = False) -> None:
+        """lasting is a message that stays until what it says is settled, so it has nothing to dismiss."""
         if self.property('kind') != kind:
             self.setProperty('kind', kind)
             self.style().unpolish(self)
@@ -363,6 +364,7 @@ class Banner(QFrame):
         self.text.setText(text)
         self.action.setText(action)
         self.action.setVisible(bool(action))
+        self.close_button.setVisible(not lasting)
         # A failure's message also clears the failure, so its button says so.
         # A failed download's message is removed with it, as on the Downloads page.
         self.close_button.setText('Clear' if kind == 'failure' else 'Dismiss')

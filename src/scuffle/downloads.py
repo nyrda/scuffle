@@ -33,8 +33,8 @@ UNEXPLAINED = (json.JSONDecodeError, UnicodeDecodeError, RecursionError)      # 
 
 
 def failure_words(failure: Exception) -> str:
-    """What the user reads about a failed job. Anything unforeseen, such as the KeyError of a
-    damaged state.json, says only a name by itself, and a file that was cut short only a position."""
+    """What the user reads about a failed job. Anything unforeseen, such as a KeyError, says only a
+    name by itself, and a file that was cut short only a position."""
     if isinstance(failure, EXPLAINED) and not isinstance(failure, UNEXPLAINED):
         return str(failure)
     return ('Something unexpected went wrong. A file in the installation folder may be damaged '
@@ -132,7 +132,7 @@ class DownloadManager:
         self._restore()
         # Unstarted uninstall requests are deliberately not restored. A committed
         # journal must finish, even when automatic download resume is disabled.
-        if (code := library.uninstalling()):
+        if (code := library.removing()):
             self.jobs = [j for j in self.jobs if j.client != code]
             self.jobs.insert(0, Job(code, 'uninstall'))
         # An interrupted move whose setting the window already settled still has a folder to
@@ -156,7 +156,7 @@ class DownloadManager:
                 with self._locked():
                     self.library.settle_build_info()
         except Exception:
-            pass            # a damaged client state too, which the client's own jobs report
+            pass            # a damaged uninstall record too, which the window reports
 
     def _client(self, code: str, region: str) -> CDNClient:
         return CDNClient(cache_dir(), region, code, workers=self.settings.workers, throttle=self.throttle)
@@ -172,8 +172,9 @@ class DownloadManager:
         if not isinstance(rows, list):
             return
         # A folder on a drive that is not mounted looks empty. Resuming there would start over
-        # on the wrong disk, so the jobs then wait for the user.
-        present = (self.library.root / '.scuffle').is_dir()
+        # on the wrong disk, so the jobs then wait for the user. So they do beside a damaged
+        # uninstall record, which nothing in the folder gets past.
+        present = (self.library.root / '.scuffle').is_dir() and not self.library.uninstall_damage()
         for row in rows:
             if not isinstance(row, dict) or not catalog.is_product(row.get('client')):
                 continue
@@ -313,7 +314,7 @@ class DownloadManager:
         """
         catalog.get(client)
         with self._lock:
-            if self._stopping or (self.moving and self.moving.active):
+            if self._stopping or (self.moving and self.moving.active) or self.library.uninstall_damage():
                 return None
             if not self.settings.updates_automatically(client) or \
                     self.settings.failed_recently(client, version, time.time()):
@@ -453,7 +454,7 @@ class DownloadManager:
             job = self.job(client)
             if job is None:
                 return
-            if job.kind == 'uninstall' and (job is self._current or self.library.uninstalling() == client):
+            if job.kind == 'uninstall' and (job is self._current or self.library.removing() == client):
                 return
             self._game_paused.discard(client)
             self._resume_requested.pop(client, None)
@@ -702,10 +703,14 @@ class DownloadManager:
         # Before the installation folder is created, which could otherwise land inside the source.
         if seed is not None and imports.overlaps(seed, self.library.root):
             raise LibraryError('Import from a folder outside the Scuffle installation folder')
-        state = self.library.state(job.client) or {}
-        region = state.get('region') or (imports.client_region(seed, job.client) if seed is not None else None) \
+        state = self.library.state(job.client)
+        # Only a repair or an install writes a damaged record again. Without it there is no installed build
+        # to verify, so the repair checks what is stored of the build it installs.
+        writes_record = job.kind == 'repair' and bool(self.library.damage(job.client))
+        place = state or self.library.last_place(job.client)
+        region = place.get('region') or (imports.client_region(seed, job.client) if seed is not None else None) \
             or self.settings.region
-        locale = state.get('locale') or self.settings.locale
+        locale = place.get('locale') or self.settings.locale
         rate = RateSmoother()
         job.speed = 0.0
 
@@ -732,8 +737,8 @@ class DownloadManager:
             if not self._opened:
                 self.library.create()
                 self._opened = True
-        elif not state:
-            raise LibraryError(f'{catalog.get(job.client).label} is not installed')
+        elif not state and not writes_record:
+            raise LibraryError(self.library.absence(job.client))
         cancelled = self._stops(job)
         with self._locked():
             if self._game_holds(job):
@@ -749,13 +754,11 @@ class DownloadManager:
                         raise LibraryError(f"{count} damaged or missing {'file' if count == 1 else 'files'} found. "
                                            'Repair downloads them again.')
                     return result
-                if job.kind == 'repair':
+                if job.kind == 'repair' and not writes_record:
                     # Damaged objects are forgotten, so the update fetches them again
                     # and rewrites every installed file that differs.
-                    for problem in updater.verify()['errors']:
-                        if 'ekey' in problem:
-                            updater.store.invalidate(bytes.fromhex(problem['ekey']))
-                result = updater.run()
+                    updater.forget_damaged(updater.verify()['errors'])
+                result = updater.run(check_stored=writes_record)
             except GameRunning:
                 with self._lock:
                     waits = job.automatic or self._pause.is_set()

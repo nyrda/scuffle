@@ -470,4 +470,6 @@ class WindowsRuntime(GameRuntime):
         return process
 
     def close(self, executable, processes, *, force=False):
+        if not processes:
+            return NOT_RUNNING
         return close_game(executable, processes, force=force)

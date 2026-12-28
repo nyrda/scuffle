@@ -33,6 +33,8 @@ class ImportFlow(Part):
             return 'choose an installation folder first'
         if window.library.state(code):
             return 'installed'
+        if window.library.damage(code):
+            return 'damaged, repair it first'
         job = window.downloads.job(code) if window.downloads else None
         if job and job.status not in {DONE, FAILED}:
             return 'has a download'
