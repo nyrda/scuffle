@@ -532,6 +532,8 @@ def _settings_files(source_game: Path, target_game: Path, result: dict,
 
 def _copy_one(origin: Path, destination: Path, expected: bytes | None) -> str:
     """Copy a file into a folder. One already there is replaced only while its content is expected."""
+    if origin.is_symlink() or not origin.is_file():
+        return 'skipped'        # it took the file's place since the files were listed
     existing = _child(destination, origin.name)
     if existing is not None:
         if existing.is_symlink() or not existing.is_file():

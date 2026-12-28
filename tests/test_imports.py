@@ -255,6 +255,25 @@ def test_of_two_files_whose_names_differ_only_in_case_one_is_copied(tmp_path):
     assert len(os.listdir(target / 'WTF')) == len(os.listdir(target / 'Interface')) == 50
 
 
+def test_a_link_that_takes_a_files_place_during_the_copy_is_not_followed(tmp_path):
+    source, target, private = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_', tmp_path / 'private'
+    settings = source / 'WTF/Config.wtf'
+    settings.parent.mkdir(parents=True)
+    target.mkdir(parents=True)
+    settings.write_bytes(b'user')
+    private.write_bytes(b'not part of the installation')
+    asked = []
+    def swap():
+        asked.append(True)
+        if len(asked) == 2:         # the first time is for the folder, this one for the file
+            settings.unlink()
+            settings.symlink_to(private)
+        return False
+    result = imports.copy_settings(source, target, cancelled=swap)
+    assert settings.is_symlink() and (result['copied'], result['skipped']) == (0, 1)
+    assert not os.listdir(target / 'WTF')
+
+
 def test_copying_settings_never_writes_through_a_link_in_the_target(tmp_path):
     source = tmp_path / 'bnet/_retail_'
     (source / 'WTF').mkdir(parents=True)

@@ -571,15 +571,20 @@ def test_a_full_disk_ends_an_import_at_the_first_object_it_refuses(tmp_path, mon
 
 
 def test_a_full_disk_ends_an_import_at_a_manifest_that_does_not_fit_beside_the_store(tmp_path, monkeypatch):
+    import scuffle.library as module
     build = SyntheticBuild()
     seed = seed_store(tmp_path / "seed", build)
     client = FixtureCDN(build, tmp_path / "cache")
     with updater_for(tmp_path / "fresh", client, seed_from=seed) as updater:
+        write = module.atomic_bytes
         def full_disk(path, value):
-            raise OSError(errno.ENOSPC, "No space left on device", str(path))
-        monkeypatch.setattr("scuffle.library.atomic_bytes", full_disk)
+            if path.suffix == ".blte":
+                raise OSError(errno.ENOSPC, "No space left on device", str(path))
+            write(path, value)
+        monkeypatch.setattr(module, "atomic_bytes", full_disk)
         with pytest.raises(OSError, match="No space left"):
             updater.run()
+        assert updater.store.has(build.encoding.ekey)
     assert not client.metadata_keys and not client.fetched_keys
 
 
