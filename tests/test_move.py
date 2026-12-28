@@ -409,6 +409,9 @@ def test_recovery_never_deletes_a_folder_the_move_did_not_make(scratch, monkeypa
     assert not move.journal_path().exists()
 
 
+CRASH_STEPS = {}        # where a phase was found before, since each try is a process of its own on Windows
+
+
 def crash_in_phase(scratch, monkeypatch, phase, holding=''):
     """A real installation whose move to another drive died with its journal in phase, and with
     the file holding in the new folder."""
@@ -422,10 +425,11 @@ def crash_in_phase(scratch, monkeypatch, phase, holding=''):
     target.parent.mkdir()
     pristine, settings_file = scratch / 'pristine', Settings.path().read_bytes()
     shutil.copytree(source, pristine)
-    for step in range(1, 400):
+    for step in range(CRASH_STEPS.get((phase, holding), 1), 400):
         assert not crash(step, 'other', source, target)
         if move.journal_path().is_file() and json.loads(move.journal_path().read_text())['phase'] == phase \
                 and (not holding or (target / holding).exists()):
+            CRASH_STEPS[phase, holding] = step
             return source, target, builds
         move.recover(Settings.load())
         for root in (source, target):
@@ -691,8 +695,8 @@ def test_a_file_replaced_while_it_is_compared_stays(scratch, monkeypatch):
         handle = read(path, *args, **kwargs)
         if path == game and new.exists():
             if sys.platform == 'win32':     # which replaces no open file
-                handle.close()
-                handle = io.BytesIO(game.read_bytes())
+                with handle:
+                    handle = io.BytesIO(handle.read())
             os.replace(new, game)
         return handle
     monkeypatch.setattr(Path, 'open', replaced)
