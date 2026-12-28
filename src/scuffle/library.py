@@ -44,6 +44,10 @@ class Cancelled(LibraryError):
     pass
 
 
+class GameRunning(LibraryError):
+    """The client's own game runs, so its files cannot be replaced now."""
+
+
 def atomic_bytes(path: Path, value: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
@@ -204,7 +208,7 @@ class Library:
     def exists(self) -> bool:
         try:
             return json.loads((self.state_dir / 'identity.json').read_text()) == IDENTITY
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
 
     def create(self) -> None:
@@ -987,11 +991,14 @@ class Updater:
         self.emit('download_complete', force=True, seeded_objects=seeded, downloaded_objects=fetched, objects=total)
         return seeded, fetched
 
+    def _check_game_closed(self) -> None:
+        if self.library.running(self.code):
+            raise GameRunning(f'Close {self.entry.label} before its files are replaced')
+
     def activate(self):
         self.library.reject_symlinks()
         self.check_cancelled()
-        if self.library.running(self.code):
-            raise LibraryError(f'Close {self.entry.label} before its files are replaced')
+        self._check_game_closed()
         staging = self.client_dir / 'staging' / self.snapshot['build_config']
         if staging.is_symlink() or not staging.resolve().is_relative_to(self.root):
             raise LibraryError('The staging directory must stay inside this installation')
@@ -1011,6 +1018,8 @@ class Updater:
         if not self.may_publish():
             self.store.checkpoint()
             raise Cancelled('Paused')
+        # Writing the files above took a while. From may_publish on, a Play waits for this update.
+        self._check_game_closed()
         # Durable before the indexes change, so a start that reads it from now on is refused.
         atomic_json(self.client_dir / 'pending.json', self.snapshot | {'phase': 'activating'})
         self.store.publish()
@@ -1099,7 +1108,10 @@ class Updater:
 
     def _verify(self, state: dict, plan: Plan, *, deep: bool) -> dict:
         count, bad = 0, []
+        # Asked before each object and file. It costs far less than reading one, and a small
+        # installation has too few of them to ask only now and then.
         for entry in plan.entries(physical=True):
+            self.check_cancelled()
             try:
                 if not self.store.has(entry.ekey):
                     raise StoreError('missing object')
@@ -1108,11 +1120,10 @@ class Updater:
             except (StoreError, KeyError, OSError) as error:
                 bad.append({'ekey': entry.ekey.hex(), 'error': str(error)})
             count += 1
-            if count % 4096 == 0:
-                self.check_cancelled()
             self.emit('verifying', done=count, errors=len(bad))
         game = self.root / state['folder']
         for relative, ck, ek, size in plan.db.execute('SELECT path,ckey,ekey,size FROM files'):
+            self.check_cancelled()
             path = contained(game, relative)
             if not path.is_file() or path.stat().st_size != size or md5_file(path) != ck:
                 bad.append({'path': relative, 'error': 'installed file checksum or size mismatch'})

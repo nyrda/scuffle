@@ -5,6 +5,7 @@ A paused job keeps every object it stored and resumes from there.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import http.client
 import json
@@ -15,8 +16,9 @@ import threading
 import time
 from typing import Callable
 
-from . import catalog, events, imports, memory, move
-from .library import Cancelled, Library, LibraryError, Updater, atomic_json, default_preferences, refresh_published
+from . import catalog, events, imports, memory, move, system
+from .library import (Cancelled, GameRunning, Library, LibraryError, Updater, atomic_json, default_preferences,
+                      refresh_published)
 from .ngdp.cdn import CDNClient, Throttle, connection_failed
 from .settings import Settings, cache_dir, data_dir
 from .rates import RateSmoother
@@ -25,6 +27,18 @@ QUEUED, RUNNING, PAUSED, FAILED, DONE = 'queued', 'running', 'paused', 'failed',
 GAME_CHECK = 1.0      # seconds between the process checks of a running automatic update
 # Seconds an automatic update waits after each lost connection in a row. The last one repeats.
 RECONNECT = (10, 30, 60, 120, 300)
+# What Scuffle and the system raise with a message that says what is wrong.
+EXPLAINED = (LibraryError, OSError, ValueError, RuntimeError, http.client.HTTPException, sqlite3.Error)
+UNEXPLAINED = (json.JSONDecodeError, UnicodeDecodeError, RecursionError)      # those of them only a programmer reads
+
+
+def failure_words(failure: Exception) -> str:
+    """What the user reads about a failed job. Anything unforeseen, such as the KeyError of a
+    damaged state.json, says only a name by itself, and a file that was cut short only a position."""
+    if isinstance(failure, EXPLAINED) and not isinstance(failure, UNEXPLAINED):
+        return str(failure)
+    return ('Something unexpected went wrong. A file in the installation folder may be damaged '
+            f'({type(failure).__name__}: {failure}).')
 
 
 @dataclass
@@ -113,6 +127,7 @@ class DownloadManager:
         self._stopping = False
         self._refreshing = 0                  # refreshes of a client's published configuration under way
         self._activating: str | None = None   # the client whose installed build is being replaced
+        self._opened = library.exists()       # the installation was there, so without it its drive is away
         library.has_download_job = self._has_download_job
         self._restore()
         # Unstarted uninstall requests are deliberately not restored. A committed
@@ -138,10 +153,10 @@ class DownloadManager:
         Before the worker starts, so nothing else holds the folder. A failure waits for the next start."""
         try:
             if self.library.exists():
-                with self.library.locked():
+                with self._locked():
                     self.library.settle_build_info()
-        except (LibraryError, OSError, ValueError):
-            pass
+        except Exception:
+            pass            # a damaged client state too, which the client's own jobs report
 
     def _client(self, code: str, region: str) -> CDNClient:
         return CDNClient(cache_dir(), region, code, workers=self.settings.workers, throttle=self.throttle)
@@ -209,7 +224,8 @@ class DownloadManager:
 
     def _held(self, job: Job) -> bool:
         """Whether a running game keeps this job waiting. Called with the queue lock."""
-        if job.client in self._overrides:
+        # The override is for the user's own jobs. An automatic update queued later still waits.
+        if job.client in self._overrides and not job.automatic:
             return False
         return self._game_running or (job.automatic and self._playing)
 
@@ -263,12 +279,12 @@ class DownloadManager:
                 raise LibraryError('Remove the download job before uninstalling')
             if existing and existing.kind == 'uninstall' and existing.status != DONE and kind != 'uninstall':
                 raise LibraryError('Finish uninstalling this client first')
-            if existing and existing.status in {QUEUED, RUNNING}:
-                if existing is self._current and self._pause.is_set():
-                    self._resume(existing, override=True)
+            active = bool(existing and existing.status in {QUEUED, RUNNING})
+            stopping = active and existing is self._current and self._pause.is_set()
+            if active and not stopping:
                 return existing
             # A new download waits for a running game. Resuming a paused one is the user's call.
-            override = bool(existing and existing.status == PAUSED and existing.kind == kind)
+            override = stopping or bool(existing and existing.status == PAUSED and existing.kind == kind)
             if override:
                 job = existing
             else:
@@ -475,7 +491,7 @@ class DownloadManager:
         try:
             if self.library.uninstalling():
                 return False        # its journal is the worker's to finish
-            with self.library.locked():
+            with self._locked():
                 return refresh_published(self.library, code, client)
         finally:
             with self._lock:
@@ -553,29 +569,35 @@ class DownloadManager:
 
     def _run(self) -> None:
         while (job := self._next()) is not None:
+            self._opened = self._opened or self.library.exists()    # its drive may have come back
             if isinstance(job, MoveTask):
                 self._run_move(job)
                 memory.release()
                 continue
             self._notify(job)
-            status, error, offline = DONE, '', False
+            status, error, offline, away = DONE, '', False, False
             before = job.done_bytes
             events.log.info('%s %s %s', 'automatic' if job.automatic else 'starting', job.kind, job.client)
             try:
                 job.result = self._execute(job)
             except Cancelled:
                 status = PAUSED
-            except (LibraryError, OSError, ValueError, RuntimeError, http.client.HTTPException,
-                    sqlite3.Error) as failure:
-                status, error, offline = FAILED, str(failure), connection_failed(failure)
+            except Exception as failure:        # whatever it is, the queue goes on
+                status, error, offline = FAILED, failure_words(failure), connection_failed(failure)
+                if away := self._folder_away():
+                    events.log.info('%s %s stopped without its folder: %s', job.kind, job.client, error)
+                    error = (f'The installation folder {self.library.root} is not available. Connect its drive '
+                             'and try again. If you deleted the folder, restart Scuffle to install into a new one.')
             events.log.info('%s %s ended: %s%s', job.kind, job.client, status, f', {error}' if error else '')
             with self._lock:
-                if offline and job.automatic:
+                if offline and job.automatic and not away:
                     # Nobody may be there to press Try again, such as after the computer woke up.
                     status, error = self._wait_for_connection(job, progressed=job.done_bytes > before), ''
                 job.status, job.error, job.speed = status, error, 0.0
                 self._current = None
-                if job.automatic and status in {DONE, FAILED}:
+                # Without its drive the update itself did not fail. The first check with the drive tries it again.
+                remembered = job.automatic and status in {DONE, FAILED} and not away
+                if remembered:
                     self._remember(job, status)
                 if job.cancel_requested:
                     self.jobs.remove(job)
@@ -584,13 +606,30 @@ class DownloadManager:
                     self._resume(job, override=self._resume_requested[job.client])
                 self._resume_requested.pop(job.client, None)
                 self._save()
-            if job.automatic and status in {DONE, FAILED}:
+            if remembered:
                 try:
                     self.settings.save()
-                except OSError:
+                except Exception:   # a full disk, or the window changed a setting meanwhile
                     pass            # it then waits only for this run, as the failure in memory says
             self._notify(job)
             memory.release()
+
+    @contextmanager
+    def _locked(self):
+        """Hold the installation folder, whose drive may have come back since the queue last looked."""
+        with self.library.locked():
+            self._opened = True
+            yield
+
+    def _folder_away(self) -> bool:
+        """Whether the installation this queue worked in is gone, such as with its drive."""
+        try:
+            return self._opened and not system.present(self.library.state_dir / 'identity.json')
+        except PermissionError as error:
+            # The folder is there and closed to the user, except for Windows' "device is not ready".
+            return getattr(error, 'winerror', None) == 21
+        except OSError:
+            return True         # a drive that was pulled out can fail to answer
 
     def _wait_for_connection(self, job: Job, *, progressed: bool) -> str:
         """Set when an automatic update tries again, and return its status until then. Called with the queue lock."""
@@ -630,11 +669,11 @@ class DownloadManager:
                 result = move.move(self.library, task.destination, self.settings, progress=progress,
                                    cancelled=lambda: task.cancel_requested or self._stopping,
                                    has_jobs=lambda: any(j.status != DONE for j in self.jobs))
-        except (LibraryError, OSError, ValueError, RuntimeError, sqlite3.Error) as failure:
+        except Exception as failure:
             if isinstance(failure, Cancelled):
                 result = {'cancelled': True}
             else:
-                status, error = FAILED, str(failure)
+                status, error = FAILED, failure_words(failure)
             if getattr(failure, 'kept', ''):
                 result['kept'] = failure.kept
         with self._lock:
@@ -650,7 +689,7 @@ class DownloadManager:
             def uninstall_progress(event):
                 job.stage = event['stage']
                 self._notify(job)
-            with self.library.locked():
+            with self._locked():
                 if recovering:
                     return self.library.recovered_uninstall
                 return self.library.uninstall(job.client, keep_settings=job.keep_settings,
@@ -688,11 +727,15 @@ class DownloadManager:
             self._notify(job)
 
         if job.kind == 'install':
-            self.library.create()
+            # A second installation in the empty mount point of a drive that is away would fill another
+            # disk, so the lock below refuses a folder that was there before.
+            if not self._opened:
+                self.library.create()
+                self._opened = True
         elif not state:
             raise LibraryError(f'{catalog.get(job.client).label} is not installed')
         cancelled = self._stops(job)
-        with self.library.locked():
+        with self._locked():
             if self._game_holds(job):
                 raise Cancelled('A game is running')
             updater = Updater(self.library, job.client, self.client_factory(job.client, region),
@@ -713,6 +756,15 @@ class DownloadManager:
                         if 'ekey' in problem:
                             updater.store.invalidate(bytes.fromhex(problem['ekey']))
                 result = updater.run()
+            except GameRunning:
+                with self._lock:
+                    waits = job.automatic or self._pause.is_set()
+                if not waits:
+                    raise
+                # It started after the last look. The update waits for it, as if the window had seen it.
+                # A job the user stopped during that look only stops.
+                self.set_playing(True)
+                raise Cancelled('A game is running') from None
             finally:
                 updater.close()
                 with self._lock:
