@@ -501,6 +501,17 @@ def test_a_browser_session_the_new_sign_in_ended_without_is_not_kept(vault, batt
     assert battlenet.kept[-1] == COOKIES and not renewed.has_web_session()
 
 
+def test_signing_in_to_another_account_keeps_that_accounts_browser_session(vault, battlenet):
+    other = b'alt=1; domain=.battle.net; path=/'
+    launcher(vault).sign_in(VERSION, battlenet.browser(ALT, other))
+    main = launcher(vault).sign_in(VERSION, battlenet.browser(MAIN, COOKIES))
+    battlenet.tickets.clear()
+    with pytest.raises(launch.LaunchError, match='Wanderer#7395'):
+        launcher(vault).renew(VERSION, battlenet.browser(ALT))      # in the user's browser, which hands back none
+    assert vault.active().id == ALT and vault.active().load_web_session() == other
+    assert not main.directory.exists()
+
+
 def test_an_older_session_that_could_not_move_gives_way_to_the_new_sign_in(vault, battlenet, monkeypatch):
     older_session(vault, battlenet, MAIN)
     battlenet.tickets.clear()

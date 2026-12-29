@@ -281,8 +281,9 @@ class Launcher:
             except (RuntimeError, OSError) as error:
                 # The sign-in itself is done. Without the browser session the next one asks again.
                 events.log.warning('the browser session could not be kept: %s', type(error).__name__)
-        elif web_session:
-            delete(added.web_session_file)      # it was tried, and the sign-in ended without one
+        elif web_session and self.web_session(added) == web_session:
+            # It was tried, and the sign-in ended without one. That of another account was not tried.
+            delete(added.web_session_file)
         self.vault.record('signed_in', answer.how)
         return added
 
