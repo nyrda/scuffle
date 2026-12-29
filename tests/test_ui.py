@@ -3017,6 +3017,22 @@ def test_cookies_the_browser_reports_late_belong_to_the_kept_session(qt, monkeyp
     assert b'scuffle' not in session
 
 
+def test_what_a_cancelled_sign_in_still_reports_does_not_reach_the_next_one(qt, sign_in_address):
+    from PySide6.QtNetwork import QNetworkCookie
+    from scuffle.ui import websignin
+    web, results = websignin.WebSignIn(), []
+    web.finished.connect(lambda ticket, session: results.append((ticket, session)))
+    web.start(sign_in_address)
+    page, store = web.page, web.profile.cookieStore()
+    web.start(sign_in_address, b'login=known; HttpOnly; domain=eu.account.battle.net; path=/')
+    [late] = QNetworkCookie.parseCookies(b'other=account; domain=eu.account.battle.net; path=/')
+    store.cookieAdded.emit(late)
+    page.redirected.emit('http://localhost:0/?ST=EU-ffffffff-271828182')
+    assert until(qt, lambda: results)
+    [(ticket, session)] = results
+    assert ticket == b'EU-0123abcd-314159265' and b'login=known' in session and b'other' not in session
+
+
 def test_a_browser_session_battlenet_no_longer_knows_shows_the_page(qt, unseen, sign_in_address):
     unseen.settings.sign_in_with_browser = False
     unseen.accounts.on_sign_in_requested(sign_in_address, b'login=ended; domain=eu.account.battle.net; path=/')
