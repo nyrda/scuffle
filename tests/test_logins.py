@@ -317,7 +317,8 @@ def test_a_launch_sign_in_to_another_account_adds_it_and_stops(vault, battlenet)
     third_ticket = saved_ticket(third)
     main = add(vault, battlenet, MAIN)
     battlenet.tickets.pop(saved_ticket(main))       # Battle.net ended MAIN's session
-    with pytest.raises(launch.LaunchError, match='Wanderer#7395.*Account 2'):
+    # Its number is another than that of the ended account, which the message may have to name by number too.
+    with pytest.raises(launch.LaunchError, match='Wanderer#7395.*Account 3'):
         launcher(vault).renew(VERSION, battlenet.browser(ALT))
     # Only the ended session is gone. The account signed in to instead is listed and shown as active.
     assert [login.key for login in vault.logins()] == [str(THIRD), str(ALT)]
@@ -469,6 +470,62 @@ def test_an_ended_session_signs_in_again_with_the_kept_browser_session(vault, ba
     assert renewed.id == MAIN and renewed.load_web_session() == newer
     assert renewed.label == 'Wanderer#7395' and battlenet.tickets[saved_ticket(renewed)] == MAIN
     assert 'with the kept browser session' in vault.history.read_text()
+
+
+def cancelled(url, web_session=None):
+    raise launch.LaunchError('Sign-in was cancelled')
+
+
+def test_a_cancelled_sign_in_costs_neither_the_account_nor_its_browser_session(vault, battlenet):
+    battlenet.hands_back_login_ticket = True
+    add(vault, battlenet, ALT)
+    launcher(vault).sign_in(VERSION, battlenet.browser(MAIN, COOKIES))
+    battlenet.tickets.clear()       # Battle.net ended the sessions
+    battlenet.login_tickets.clear()
+    battlenet.kept.clear()
+    with pytest.raises(launch.LaunchError, match='cancelled'):
+        launcher(vault).renew(VERSION, cancelled)
+    # The next Play is for the same account, and Battle.net can still sign in by itself.
+    assert [login.id for login in vault.logins()] == [ALT, MAIN] and vault.active().id == MAIN
+    assert not vault.active().has_login_ticket()        # it was rejected, so it is not tried again
+    renewed = launcher(vault).renew(VERSION, battlenet.browser(MAIN, COOKIES))
+    assert renewed.id == MAIN and battlenet.kept == [COOKIES]
+    assert renewed.number == 2 and battlenet.tickets[saved_ticket(renewed)] == MAIN
+
+
+@pytest.mark.parametrize('left', [b'', None], ids=['cookies cleared', 'in the browser'])
+def test_a_browser_session_the_new_sign_in_ended_without_is_not_kept(vault, battlenet, left):
+    launcher(vault).sign_in(VERSION, battlenet.browser(MAIN, COOKIES))
+    battlenet.tickets.clear()
+    renewed = launcher(vault).renew(VERSION, battlenet.browser(MAIN, left))
+    assert battlenet.kept[-1] == COOKIES and not renewed.has_web_session()
+
+
+def test_signing_in_to_another_account_keeps_that_accounts_browser_session(vault, battlenet):
+    other = b'alt=1; domain=.battle.net; path=/'
+    launcher(vault).sign_in(VERSION, battlenet.browser(ALT, other))
+    main = launcher(vault).sign_in(VERSION, battlenet.browser(MAIN, COOKIES))
+    battlenet.tickets.clear()
+    with pytest.raises(launch.LaunchError, match='Wanderer#7395'):
+        launcher(vault).renew(VERSION, battlenet.browser(ALT))      # in the user's browser, which hands back none
+    assert vault.active().id == ALT and vault.active().load_web_session() == other
+    assert not main.directory.exists()
+
+
+def test_an_older_session_that_could_not_move_gives_way_to_the_new_sign_in(vault, battlenet, monkeypatch):
+    older_session(vault, battlenet, MAIN)
+    battlenet.tickets.clear()
+    replace = os.replace
+
+    def fail(source, target):
+        if source == vault.legacy_session:
+            raise OSError('disk full')
+        replace(source, target)
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_module.os, 'replace', fail)
+        launcher(vault).renew(VERSION, battlenet.browser(MAIN))
+    # The old session would take the place of the new one with the next lock.
+    assert battlenet.tickets[saved_ticket(vault.active())] == MAIN and not vault.legacy_session.exists()
 
 
 KNOWN = b'login=known; HttpOnly; domain=.battle.net; path=/'

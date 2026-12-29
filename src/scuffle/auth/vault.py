@@ -69,6 +69,11 @@ class Login:
         """The Battle.net account id, unless this is an older Scuffle's session that never read it."""
         return None if self.key == UNKNOWN else int(self.key)
 
+    def is_settled(self) -> bool:
+        """Whether it is in the folder of its account id, where signing in again replaces its session. An older
+        Scuffle's session is not while its id is unknown or it could not be moved."""
+        return self.id is not None and self.directory.parent == self.vault.logins_folder
+
     def details(self) -> dict:
         try:
             data = json.loads(self.details_file.read_text())
