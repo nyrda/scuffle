@@ -636,11 +636,27 @@ class CDNClient:
                 # there, what another client has just written stays. A rename never replaces on Windows.
                 (os.rename if system.WINDOWS else os.replace)(part, path)
             except (FileExistsError, PermissionError):
-                if not path.is_file() or read_shared(path) != data:
-                    os.replace(part, path)
+                if not self._is_there(path, data):
+                    self._repair(part, path, data)
         finally:
             part.unlink(missing_ok=True)
         system.sync_directory(path.parent)
+
+    @staticmethod
+    def _is_there(path: Path, data: bytes) -> bool:
+        try:
+            return read_shared(path) == data
+        except (FileNotFoundError, IsADirectoryError):
+            return False
+
+    def _repair(self, part: Path, path: Path, data: bytes) -> None:
+        """Replace a damaged file. Another client can do that first, and Windows then refuses this one
+        while its file is read."""
+        try:
+            os.replace(part, path)
+        except PermissionError:
+            if not self._is_there(path, data):
+                raise
 
     def _download(self, urls: Iterable[str], path: Path, *, limit: int,
                   expected_size: int | None = None, validator: Callable[[Path], None],

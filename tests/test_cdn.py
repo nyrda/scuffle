@@ -311,6 +311,22 @@ class CDNTests(unittest.TestCase):
                     self.assertEqual([p.read_bytes() for p in path.parent.iterdir()],
                                      [] if before is None else [before])
 
+    def test_a_damaged_file_that_another_client_repairs_first_is_no_failure(self):
+        client, path = self.client("http://localhost"), self.cache / "configs" / "file"
+        path.parent.mkdir()
+        path.write_bytes(b"damaged")
+        tries = []
+
+        def refused(_part, _path):      # as Windows does, the second time since the other client's file is read
+            tries.append(path.read_bytes())
+            if len(tries) == 2:
+                path.write_bytes(b"new")
+            raise PermissionError("in use")
+        with mock.patch("scuffle.ngdp.cdn.os.replace", refused), mock.patch("scuffle.ngdp.cdn.os.rename", refused):
+            client._atomic(path, b"new")
+        self.assertEqual(tries, [b"damaged", b"damaged"])
+        self.assertEqual([p.read_bytes() for p in path.parent.iterdir()], [b"new"])
+
     @pytest.mark.skipif(sys.platform != "win32", reason="other systems open a file at any time")
     def test_a_file_windows_does_not_open_for_a_moment_is_read_after_it(self):
         path = self.cache / "configs" / "file"
