@@ -324,24 +324,24 @@ def move(library: Library, destination, settings, *, progress=None, cancelled=No
                 raise LibraryError('An earlier move of the installation folder is unfinished. '
                                    'Restart Scuffle to finish it.')
         emit({'stage': 'checking'})
-        with library.locked():
-            source = library.root
-            target = check_destination(library, destination)
-            refuse_busy(library, has_jobs)
-            folders, files = survey(source)
-            if cancelled():
-                raise Cancelled('Cancelled')
-            # A mount point cannot be renamed, or be renamed onto. Its content is copied.
-            copy = os.path.ismount(source) or (target.exists() and os.path.ismount(target))
-            record = {'token': uuid.uuid4().hex, 'source': str(source), 'destination': str(target),
-                      'mode': 'copy' if copy else 'rename', 'phase': 'copying' if copy else 'moving',
-                      'created': not target.exists()}
-            write_journal(record)
-            put_marker(source, record)
-        # From here the marker keeps every other operation out. The lock is released, since
-        # Windows renames or deletes no folder while a file inside it is open.
         made = {}
         try:
+            with library.locked():
+                source = library.root
+                target = check_destination(library, destination)
+                refuse_busy(library, has_jobs)
+                folders, files = survey(source)
+                if cancelled():
+                    raise Cancelled('Cancelled')
+                # A mount point cannot be renamed, or be renamed onto. Its content is copied.
+                copy = os.path.ismount(source) or (target.exists() and os.path.ismount(target))
+                record = {'token': uuid.uuid4().hex, 'source': str(source), 'destination': str(target),
+                          'mode': 'copy' if copy else 'rename', 'phase': 'copying' if copy else 'moving',
+                          'created': not target.exists()}
+                write_journal(record)
+                put_marker(source, record)
+            # From here the marker keeps every other operation out. The lock is released, since
+            # Windows renames or deletes no folder while a file inside it is open.
             if record['mode'] == 'rename':
                 if _rename(source, target):
                     return _finish_rename(record, settings, emit)
@@ -350,8 +350,8 @@ def move(library: Library, destination, settings, *, progress=None, cancelled=No
             return _copy(record, folders, files, made, settings, emit, cancelled)
         except BaseException as error:
             # Before the switch the move is undone, after it finished. The journal on disk
-            # decides, not this copy of it, which a failed write can leave ahead. The next
-            # start does the same if this fails too.
+            # decides, not this copy of it, which a failed write can leave ahead. A refusal
+            # wrote none. The next start does the same if this fails too.
             try:
                 persisted = read_journal()
                 if persisted is not None:
@@ -934,12 +934,12 @@ class _Deletion:
             if not stat.S_ISREG(info.st_mode):
                 return True             # the user's, such as a link in the place of the file
             stamp = _stamp(info)
-            # The second look is for a change while the contents were compared.
-            if self.file_goes(name, stamp) and _stamp(os.lstat(path)) == stamp:
+            if self.file_goes(name, stamp):
                 # For each file too, since one folder can take long.
                 self.check_other()
                 self.check_path(folder)
-                return self.leads_back(folder) or _remove(os.unlink, path)
+                # The second look comes last, for a change while the contents were compared and until here.
+                return self.leads_back(folder) or _stamp(os.lstat(path)) != stamp or _remove(os.unlink, path)
         except (FileNotFoundError, NotADirectoryError):
             pass
         except OSError:

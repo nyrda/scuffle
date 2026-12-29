@@ -95,7 +95,7 @@ MUTATIONS = [
         replace(MOVE, '        if self.leads_back(folder):\n            return True\n', '')]),
     ('delete-the-users-files', [f'{NEW_FILES}[{ends}]' for ends in ('cancelled', 'incomplete', 'same_name')]
      + OLD_FILES + RUNNING + [AFTER_CRASH, PARTLY], [
-        replace(MOVE, 'if self.file_goes(name, stamp) and', 'if')]),
+        replace(MOVE, 'if self.file_goes(name, stamp):', 'if True:')]),
     ('delete-what-only-this-folder-has', OLD_FILES + [AFTER_CRASH], [
         replace(MOVE, '    except (FileNotFoundError, NotADirectoryError):\n        return False\n    if not stat.S_ISREG',
                 '    except (FileNotFoundError, NotADirectoryError):\n        return True\n    if not stat.S_ISREG')]),
@@ -111,7 +111,13 @@ MUTATIONS = [
     ('remember-a-file-of-the-user', [test('a_file_put_in_the_place_of_one_being_copied_stays', '[Data/data/data.000]')], [
         replace(MOVE, 'if os.path.samestat(opened, copied):', 'if True:')]),
     ('delete-what-was-replaced-meanwhile', [test('a_file_replaced_while_it_is_compared_stays')], [
-        replace(MOVE, ' and _stamp(os.lstat(path)) == stamp:', ':')]),
+        replace(MOVE, '_stamp(os.lstat(path)) != stamp or ', '')]),
+    ('look-again-before-the-checks', [test('a_file_replaced_during_the_checks_after_it_was_compared_stays')], [
+        replace(MOVE, 'if self.file_goes(name, stamp):', 'if self.file_goes(name, stamp) and _stamp(os.lstat(path)) == stamp:'),
+        replace(MOVE, '_stamp(os.lstat(path)) != stamp or ', '')]),
+    ('stay-locked-after-a-failed-start', [test('a_move_that_fails_at_its_start_leaves_the_installation_open', f'[marker-{drives}]')
+                                          for drives in ('same', 'other')], [
+        replace(MOVE, '                if persisted is not None:', '                if persisted is not None and made:')]),
     ('compare-the-data-of-a-copy', [AFTER_CRASH], [
         replace(MOVE, 'or not self.old and _is_kind(self.other / name, stat.S_IFREG)', 'or False')]),
     ('delete-all-data-of-a-copy', [AFTER_CRASH], [
@@ -119,7 +125,7 @@ MUTATIONS = [
     ('delete-data-nothing-replaces', [f'{MADE_THERE}[deleting]', LINKS_IN], [
         replace(MOVE, "== 'Data' and self.other_has_game_data()", "== 'Data'"),
         replace(MOVE, '        if self.leads_back(folder):\n            return True\n', ''),
-        replace(MOVE, 'return self.leads_back(folder) or _remove(', 'return _remove(')]),
+        replace(MOVE, 'return self.leads_back(folder) or _stamp', 'return _stamp')]),
     ('delete-what-the-new-folder-links-to', [LINKS_IN], [
         replace(MOVE, '            return _identity(self.other / folder) in self.own', '            return False'),
         replace(MOVE, ' or os.path.samestat(there, here):', ':'),
@@ -159,7 +165,7 @@ MUTATIONS = [
         replace(MOVE, " or Library(source).exists() and not carries(target, record['token']):", ':')]),
     ('look-for-links-back-only-once', [test('a_folder_of_the_new_one_replaced_by_a_link_into_the_old_one_stays', f'[{linked}]')
                                        for linked in ('_retail_/WTF', '_retail_')], [
-        replace(MOVE, 'return self.leads_back(folder) or _remove(', 'return _remove(')]),
+        replace(MOVE, 'return self.leads_back(folder) or _stamp', 'return _stamp')]),
     ('begin-with-any-folder-found', [f'{MADE_MEANWHILE}[between]'], [
         replace(MOVE, 'self.marked = old and made is not None or ', 'self.marked = ')]),
     ('look-only-at-the-ends', [test('a_large_file_damaged_in_its_middle_is_noticed_before_the_switch')], [
@@ -179,7 +185,7 @@ MUTATIONS = [
     ('look-again-only-for-each-folder', [f'{DISAPPEARS}[{now}-_retail_/WTF/account.wtf]' for now in ('gone', 'a_link')], [
         replace(MOVE, '                self.check_other()\n                self.check_path(', '                self.check_path('),
         replace(MOVE, 'and (\n                not self.old or _is_kind(self.other / name, stat.S_IFREG)):', 'and (\n                True):'),
-        replace(MOVE, 'return self.leads_back(folder) or _remove(', 'return _remove(')]),
+        replace(MOVE, 'return self.leads_back(folder) or _stamp', 'return _stamp')]),
     ('look-no-more-before-the-state-goes', [f'{DISAPPEARS}[{now}-.build.info]' for now in ('gone', 'a_link')]
      + [f'{MOVED_AWAY}[.scuffle]'], [
         replace(MOVE, '        self.check(STATE_DIR)\n', '')]),
@@ -203,7 +209,7 @@ MUTATIONS = [
     ('fail-a-rename-whose-record-stays', [f'{HELD_OPEN}[{held}]' for held in ('marker', 'journal')], [
         replace(MOVE, '    except OSError:\n        return False\n    return True', '    except LibraryError:\n        return False\n    return True')]),
     ('follow-a-folder-moved-away-under-its-files', [f'{MOVED_AWAY}[_retail_/WTF]', f'{MOVED_AWAY}[_retail_]', REPLACED], [
-        replace(MOVE, "                self.check_path(folder)\n                return", '                return')]),
+        replace(MOVE, "                self.check_path(folder)\n                # The second", '                # The second')]),
     ('fail-when-the-journal-cannot-be-written', [f'{FAILS_LATE}[journal]'], [
         replace(MOVE, "        except OSError:\n            return str(source), ''\n        record", "        except LibraryError:\n            return str(source), ''\n        record")]),
     ('open-a-copy-the-journal-does-not-know', [f'{FAILS_LATE}[journal]'], [
@@ -247,7 +253,7 @@ MUTATIONS = [
     ('stop-at-a-damaged-client-state', [COPIED_STATE], [
         replace(MOVE, '    if old and library.damaged():', '    if library.damaged():')]),
     ('move-while-busy', [REFUSE + '[running-Close World of Warcraft]', REFUSE + '[job-Finish or remove every download]'], [
-        replace(MOVE, '            refuse_busy(library, has_jobs)\n', '')]),
+        replace(MOVE, '                refuse_busy(library, has_jobs)\n', '')]),
     ('move-links-and-mounts', [REFUSE + '[link-link at _retail_/INTERFACE/elsewhere]', REFUSE + '[mount-mounted at]'], [
         replace(MOVE, "            if is_link(path):\n", '            if False:\n'),
         replace(MOVE, '    if mounted:\n', '    if False:\n')]),

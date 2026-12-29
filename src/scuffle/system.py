@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import errno
 import os
 from pathlib import Path
 import sys
@@ -106,6 +107,24 @@ def present(path: Path, *, follow: bool = False) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     return True
+
+
+def rename_to_free(source: Path, destination: Path) -> None:
+    """Rename a file to a name nothing has. Raises FileExistsError when something has it, which stays as it is."""
+    if WINDOWS:
+        os.rename(source, destination)      # never replaces there
+        return
+    try:
+        os.link(source, destination)
+    except FileExistsError:
+        raise
+    except OSError:
+        # FAT and some network drives give a file no second name. Then a look right before has to do.
+        if os.path.lexists(destination):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination)) from None
+        os.rename(source, destination)
+        return
+    os.unlink(source)
 
 
 def sync_directory(path: Path) -> None:

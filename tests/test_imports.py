@@ -201,16 +201,19 @@ def test_copied_settings_are_on_the_drive_before_they_count(tmp_path, monkeypatc
     target.mkdir(parents=True)
     # What a power loss leaves: a file's size and a folder's names as they were when last synced.
     synced = {}
-    sync, replace = os.fsync, os.replace
+    sync = os.fsync
     def note_sync(fd):
         sync(fd)
         info = os.fstat(fd)
         synced[info.st_ino] = set(os.listdir(fd)) if stat.S_ISDIR(info.st_mode) else info.st_size
-    def checked_replace(old, new):
-        assert synced.get(os.stat(old).st_ino) == os.stat(old).st_size, f'{new} could be left empty'
-        replace(old, new)
+    def checked(place):
+        def place_synced(old, new):
+            assert synced.get(os.stat(old).st_ino) == os.stat(old).st_size, f'{new} could be left empty'
+            place(old, new)
+        return place_synced
     monkeypatch.setattr(os, 'fsync', note_sync)
-    monkeypatch.setattr(os, 'replace', checked_replace)
+    for name in ('replace', 'rename', 'link'):
+        monkeypatch.setattr(os, name, checked(getattr(os, name)))
     # Again, as after a run that was killed once every file was in place but no folder was synced.
     for _ in range(2):
         synced.clear()
@@ -234,6 +237,52 @@ def test_a_folder_that_cannot_be_synced_is_reported_beside_what_was_copied(tmp_p
     monkeypatch.setattr(os, 'fsync', refuse_folders)
     result = imports.copy_settings(source, target)
     assert (result['copied'], result['failed']) == (1, 0) and 'Input/output error' in result['error']
+
+
+@pytest.mark.skipif(sys.platform == 'win32' or not hasattr(os, 'geteuid') or os.geteuid() == 0,
+                    reason='needs a folder this user may not list')
+def test_a_target_folder_that_cannot_be_listed_keeps_the_users_files(tmp_path):
+    source, target = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_'
+    for game, content in ((source, b'imported'), (target, b'the user\'s')):
+        (game / 'WTF/Account').mkdir(parents=True)
+        (game / 'WTF/Account/macros.txt').write_bytes(content)
+    (source / 'WTF/Config.wtf').write_bytes(b'imported')
+    account = target / 'WTF/Account'
+    account.chmod(0o300)        # may be written to, so a rename into it works
+    try:
+        result = imports.copy_settings(source, target)
+    finally:
+        account.chmod(0o700)
+    assert (account / 'macros.txt').read_bytes() == b'the user\'s' and os.listdir(account) == ['macros.txt']
+    assert (result['copied'], result['failed']) == (1, 1) and 'Permission denied' in result['error']
+
+
+@pytest.mark.parametrize('links', [True, False])
+def test_a_file_the_game_writes_while_its_import_is_copied_stays(tmp_path, monkeypatch, links):
+    source, target = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_'
+    default, names = b'SET portal "EU"\n', ('WTF/Config.wtf', 'WTF/new.txt')
+    for name in (*names, 'WTF/other.txt'):
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_bytes(f'imported {name}'.encode())
+    (target / 'WTF').mkdir(parents=True)
+    (target / 'WTF/Config.wtf').write_bytes(default)
+    sync = os.fsync
+    def write_meanwhile(fd):
+        sync(fd)
+        content = b'' if stat.S_ISDIR(os.fstat(fd).st_mode) else os.pread(fd, 99, 0) if hasattr(os, 'pread') else None
+        for name in names:
+            if content is None or content == f'imported {name}'.encode():
+                (target / name).write_bytes(b'the user\'s')
+    monkeypatch.setattr(os, 'fsync', write_meanwhile)
+    if not links:
+        def no_second_name(*args):
+            raise PermissionError(errno.EPERM, 'Operation not permitted')
+        monkeypatch.setattr(os, 'link', no_second_name)
+    result = imports.copy_settings(source, target, replaceable={'WTF/Config.wtf': default})
+    assert all((target / name).read_bytes() == b'the user\'s' for name in names)
+    assert (target / 'WTF/other.txt').read_bytes() == b'imported WTF/other.txt'
+    assert (result['copied'], result['kept'], result['failed']) == (1, 2, 0) and not result['error']
+    assert sorted(os.listdir(target / 'WTF')) == ['Config.wtf', 'new.txt', 'other.txt']
 
 
 def test_of_two_files_whose_names_differ_only_in_case_one_is_copied(tmp_path):

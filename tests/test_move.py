@@ -704,6 +704,28 @@ def test_a_file_replaced_while_it_is_compared_stays(scratch, monkeypatch):
     assert tree(source) == {'_forever_/Wow.exe': b'a new version'}
 
 
+def test_a_file_replaced_during_the_checks_after_it_was_compared_stays(scratch, monkeypatch):
+    source, target, builds = crash_in_phase(scratch, monkeypatch, 'switched')
+    game, new, read, look = source / '_forever_/Wow.exe', scratch / 'new', Path.open, os.lstat
+    new.write_bytes(b'a new version')
+    compared = []
+
+    def compare(path, *args, **kwargs):
+        if path == game:
+            compared.append(path)
+        return read(path, *args, **kwargs)
+
+    def replaced(path, *args, **kwargs):
+        found = look(path, *args, **kwargs)
+        if compared and new.exists() and path == game.parent:
+            os.replace(new, game)
+        return found
+    monkeypatch.setattr(Path, 'open', compare)
+    monkeypatch.setattr(os, 'lstat', replaced)
+    assert move.recover(Settings.load())['kept'] == str(source)
+    assert tree(source) == {'_forever_/Wow.exe': b'a new version'}
+
+
 @pytest.mark.parametrize('folder', ['old', 'new'])
 def test_a_running_move_deletes_only_what_is_as_it_copied_it(installed, tmp_path, monkeypatch, folder):
     source, settings, builds = installed
@@ -1409,6 +1431,32 @@ def test_a_setting_that_failed_after_it_was_written_names_the_old_folder_again(i
         move.move(Library(source), target, settings)
     assert failed and settings.root == Settings.load().root == str(source)
     assert complete(source, builds, tmp_path) and not target.exists() and not move.journal_path().exists()
+
+
+@pytest.mark.parametrize('drives', ['same', 'other'])
+@pytest.mark.parametrize('fails', ['journal', 'marker'])
+def test_a_move_that_fails_at_its_start_leaves_the_installation_open(installed, tmp_path, monkeypatch, drives, fails):
+    source, settings, builds = installed
+    target = tmp_path / 'drive-b' / 'Games'
+    target.parent.mkdir()
+    if drives == 'other':
+        across_drives(monkeypatch, source)
+    written = move.journal_path() if fails == 'journal' else source / move.MARKER
+    sync, failed = move.system.sync_directory, []
+
+    def failing_drive(folder):
+        # The file has its name by then. Only making that durable fails.
+        if Path(folder) == written.parent and written.exists() and not failed:
+            failed.append(folder)
+            raise OSError(errno.EIO, 'Input/output error')
+        sync(folder)
+    monkeypatch.setattr(move.system, 'sync_directory', failing_drive)
+    with pytest.raises(OSError, match='Input/output error'):
+        move.move(Library(source), target, settings)
+    assert failed and not move.journal_path().exists() and not (source / move.MARKER).exists()
+    with Library(source).locked():
+        pass                # nothing is refused, without a restart
+    assert complete(source, builds, tmp_path) and not target.exists() and Settings.load().root == str(source)
 
 
 def test_the_same_folder_in_another_case_is_the_same_place(tmp_path, monkeypatch):

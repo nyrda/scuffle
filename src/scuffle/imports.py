@@ -12,6 +12,7 @@ folders, so a huge or slow drive cannot keep it busy.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import filecmp
 import os
@@ -438,11 +439,12 @@ def _junction(entry: os.DirEntry) -> bool:
 # Copying settings
 
 def _child(folder: Path, name: str) -> Path | None:
-    """An entry of folder by name, in any case. A case-sensitive disk can hold WTF or wtf."""
+    """An entry of folder by name, in any case. A case-sensitive disk can hold WTF or wtf.
+    A folder that cannot be listed raises, since what is in it may be the user's."""
     try:
         with os.scandir(folder) as entries:
             return next((Path(e.path) for e in entries if e.name.lower() == name.lower()), None)
-    except OSError:
+    except FileNotFoundError:
         return None
 
 
@@ -499,7 +501,10 @@ def _settings_files(source_game: Path, target_game: Path, result: dict,
     root = target_game.resolve()
     found = {}
     for name in SETTINGS_FOLDERS:
-        top = _child(source_game, name)
+        try:
+            top = _child(source_game, name)
+        except OSError as error:
+            top, result['error'] = None, result['error'] or str(error)
         if top is None or top.is_symlink() or _junction_path(top) or not top.is_dir():
             continue
         for current, folders, files in os.walk(top, followlinks=False):
@@ -531,7 +536,8 @@ def _settings_files(source_game: Path, target_game: Path, result: dict,
 
 
 def _copy_one(origin: Path, destination: Path, expected: bytes | None) -> str:
-    """Copy a file into a folder. One already there is replaced only while its content is expected."""
+    """Copy a file into a folder. One already there is replaced only while its content is expected.
+    A game or an addon manager can write there meanwhile, so that is asked last, with the copy ready."""
     if origin.is_symlink() or not origin.is_file():
         return 'skipped'        # it took the file's place since the files were listed
     existing = _child(destination, origin.name)
@@ -540,10 +546,23 @@ def _copy_one(origin: Path, destination: Path, expected: bytes | None) -> str:
             return 'kept'
         if filecmp.cmp(origin, existing, shallow=False):
             return 'copied'
-        if expected is None or _read_small(existing, len(expected) + 1) != expected:
+        if not _holds(existing, expected):
             return 'kept'
-    _copy_file(origin, existing or destination / origin.name)
+    with _synced_copy(origin, destination) as copy:
+        if existing is None:
+            try:
+                system.rename_to_free(copy, destination / origin.name)
+            except FileExistsError:
+                return 'kept'
+        elif _holds(existing, expected):
+            os.replace(copy, existing)
+        else:
+            return 'kept'
     return 'copied'
+
+
+def _holds(path: Path, expected: bytes | None) -> bool:
+    return expected is not None and _read_small(path, len(expected) + 1) == expected
 
 
 def _junction_path(path: Path) -> bool:
@@ -562,16 +581,17 @@ def _target_folder(target_game: Path, relative: Path) -> Path | None:
     return folder
 
 
-def _copy_file(origin: Path, destination: Path) -> None:
-    """Through a synced temporary file, so neither a crash nor a power loss leaves an empty or
-    half a file that later counts as the user's."""
-    fd, temporary = tempfile.mkstemp(prefix='.scuffle-copy-', dir=destination.parent)
+@contextmanager
+def _synced_copy(origin: Path, folder: Path) -> Iterator[Path]:
+    """A temporary copy in folder, to rename into place. It is synced, so neither a crash nor a power
+    loss leaves an empty or half a file that later counts as the user's."""
+    fd, temporary = tempfile.mkstemp(prefix='.scuffle-copy-', dir=folder)
     try:
         with os.fdopen(fd, 'wb') as target, open(origin, 'rb') as source:
             while block := source.read(1 << 20):
                 target.write(block)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(temporary, destination)
+        yield Path(temporary)
     finally:
         Path(temporary).unlink(missing_ok=True)
