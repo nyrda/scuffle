@@ -793,6 +793,11 @@ as the Battle.net app has one in its embedded browser.
   protected with DPAPI like a ticket. The bridge protects values up to 32 KiB
   for that. Session cookies are kept too, as a browser that is never closed
   keeps them.
+  The answer that redirects can renew a cookie, and the engine may report that
+  only after the redirect. It reports cookies in the order they were set, so
+  Scuffle then sets one of its own, for a name that cannot exist. Once that is
+  reported, the session is whole. If it never is, the sign-in ends after five
+  seconds with what is there.
 - **Signing in again.** When Battle.net rejects a login's saved tickets, the
   launch reads the login's cookies before its folder goes. `auth/websession.py`
   then asks for the sign-in address itself, with those cookies and without a

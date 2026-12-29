@@ -15,7 +15,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING, Iterable
 
-from PySide6.QtCore import QDateTime, QLocale, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QDateTime, QLocale, QObject, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
@@ -32,8 +32,11 @@ if TYPE_CHECKING:
 SETTLE = 1500
 # A page that neither loads nor redirects is shown after this long, so the user sees why.
 PATIENCE = 20000
-# Cookies the redirect's own answer sets are reported a moment after the redirect.
-COOKIE_WAIT = 400
+# Cookies the redirect's own answer sets can be reported after the redirect, and late on a busy computer.
+# They are reported in the order they were set. So a cookie of Scuffle's own is set then, for a name
+# that cannot exist, and once it is reported all are there. This is the wait if it never is.
+LAST_COOKIE, LAST_DOMAIN = b'scuffle-last', 'scuffle.invalid'
+COOKIE_WAIT = 5000
 MINIMUM_HEIGHT = 240
 # What Chromium's sandbox needs on Linux: a process that makes a user namespace, and in it the
 # PID and network namespaces it shuts the page's process into. os.unshare came with Python 3.12,
@@ -162,6 +165,7 @@ class WebSignIn(QWidget):
         self._jar: dict[tuple, QNetworkCookie] = {}
         self._waiting: set[tuple] = set()
         self._url = QUrl()
+        self._heard = []        # the connections to the browser session's signals
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -190,15 +194,13 @@ class WebSignIn(QWidget):
         self.profile = parts.Profile()          # without a name it keeps nothing on disk
         self.profile.setHttpAcceptLanguage(','.join(QLocale.system().uiLanguages()))
         store = self.profile.cookieStore()
-        store.cookieAdded.connect(self._added)
-        store.cookieRemoved.connect(self._removed)
         self.page = parts.Page(self.profile)
         self.page.setBackgroundColor(QColor(BACKGROUND))     # not a white flash before the page is there
-        self.page.redirected.connect(self._redirected)
-        self.page.loadStarted.connect(self._settle.stop)
-        self.page.loadFinished.connect(self._loaded)
-        self.page.urlChanged.connect(self._show_place)
-        self.page.newWindowRequested.connect(self._open_outside)
+        self._heard = [signal.connect(handler) for signal, handler in (
+            (store.cookieAdded, self._added), (store.cookieRemoved, self._removed),
+            (self.page.redirected, self._redirected), (self.page.loadStarted, self._settle.stop),
+            (self.page.loadFinished, self._loaded), (self.page.urlChanged, self._show_place),
+            (self.page.newWindowRequested, self._open_outside))]
         self.view = parts.View()
         self.view.setPage(self.page)
         self.view.setContextMenuPolicy(Qt.NoContextMenu)
@@ -224,6 +226,11 @@ class WebSignIn(QWidget):
             timer.stop()
         view, page, profile = self.view, self.page, self.profile
         self.view = self.page = self.profile = None
+        # Qt deletes the browser a little later. What it still reports is not the next sign-in's.
+        for connection in self._heard:
+            QObject.disconnect(connection)
+        self._heard = []
+        self._ticket = None
         self._jar.clear()
         self._waiting.clear()
         if view is None:
@@ -241,6 +248,10 @@ class WebSignIn(QWidget):
 
     def _added(self, cookie: QNetworkCookie) -> None:
         from PySide6.QtNetwork import QNetworkCookie
+        if cookie.name().data() == LAST_COOKIE and cookie.domain().lstrip('.') == LAST_DOMAIN:
+            if self._ticket is not None:
+                self._finish()
+            return
         self._jar[self._key(cookie)] = QNetworkCookie(cookie)
         if self._waiting:
             self._waiting.discard(self._key(cookie))
@@ -278,6 +289,14 @@ class WebSignIn(QWidget):
         self._settle.stop()
         self._patience.stop()
         self._cookies_in.start()
+        self._set_last_cookie()
+
+    def _set_last_cookie(self) -> None:
+        from PySide6.QtNetwork import QNetworkCookie
+        cookie = QNetworkCookie(LAST_COOKIE, b'1')
+        cookie.setDomain(LAST_DOMAIN)
+        cookie.setPath('/')
+        self.profile.cookieStore().setCookie(cookie, QUrl(f'https://{LAST_DOMAIN}/'))
 
     def _finish(self) -> None:
         ticket, session = self._ticket, pack(self._jar.values())
