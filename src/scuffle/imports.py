@@ -18,6 +18,7 @@ import filecmp
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -562,7 +563,9 @@ def _copy_one(origin: Path, destination: Path, expected: bytes | None) -> str:
 
 
 def _holds(path: Path, expected: bytes | None) -> bool:
-    return expected is not None and _read_small(path, len(expected) + 1) == expected
+    """Whether path is a file of its own, and no link, with the expected content."""
+    return expected is not None and system.present(path) and stat.S_ISREG(os.lstat(path).st_mode) \
+        and _read_small(path, len(expected) + 1) == expected
 
 
 def _junction_path(path: Path) -> bool:

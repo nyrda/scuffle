@@ -115,8 +115,8 @@ MUTATIONS = [
     ('look-again-before-the-checks', [test('a_file_replaced_during_the_checks_after_it_was_compared_stays')], [
         replace(MOVE, 'if self.file_goes(name, stamp):', 'if self.file_goes(name, stamp) and _stamp(os.lstat(path)) == stamp:'),
         replace(MOVE, '_stamp(os.lstat(path)) != stamp or ', '')]),
-    ('stay-locked-after-a-failed-start', [test('a_move_that_fails_at_its_start_leaves_the_installation_open', f'[marker-{drives}]')
-                                          for drives in ('same', 'other')], [
+    ('stay-locked-after-a-failed-start', [test('a_move_that_fails_at_its_start_leaves_the_installation_open', f'[{fails}-{drives}]')
+                                          for fails in ('journal', 'marker') for drives in ('same', 'other')], [
         replace(MOVE, '                if persisted is not None:', '                if persisted is not None and made:')]),
     ('compare-the-data-of-a-copy', [AFTER_CRASH], [
         replace(MOVE, 'or not self.old and _is_kind(self.other / name, stat.S_IFREG)', 'or False')]),

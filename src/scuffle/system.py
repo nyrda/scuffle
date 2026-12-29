@@ -120,7 +120,7 @@ def rename_to_free(source: Path, destination: Path) -> None:
         raise
     except OSError:
         # FAT and some network drives give a file no second name. Then a look right before has to do.
-        if os.path.lexists(destination):
+        if present(destination):
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination)) from None
         os.rename(source, destination)
         return

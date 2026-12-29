@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from scuffle import imports
+from scuffle import imports, system
 from scuffle.auth import protobuf
 from scuffle.imports import NotImportable, Place, Search
 
@@ -257,6 +257,17 @@ def test_a_target_folder_that_cannot_be_listed_keeps_the_users_files(tmp_path):
     assert (result['copied'], result['failed']) == (1, 1) and 'Permission denied' in result['error']
 
 
+def written_to(fd) -> bytes:
+    """What a copy holds as it is synced, or nothing for a folder."""
+    if stat.S_ISDIR(os.fstat(fd).st_mode):
+        return b''
+    end = os.lseek(fd, 0, os.SEEK_CUR)
+    os.lseek(fd, 0, os.SEEK_SET)
+    content = os.read(fd, 99)
+    os.lseek(fd, end, os.SEEK_SET)
+    return content
+
+
 @pytest.mark.parametrize('links', [True, False])
 def test_a_file_the_game_writes_while_its_import_is_copied_stays(tmp_path, monkeypatch, links):
     source, target = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_'
@@ -269,9 +280,8 @@ def test_a_file_the_game_writes_while_its_import_is_copied_stays(tmp_path, monke
     sync = os.fsync
     def write_meanwhile(fd):
         sync(fd)
-        content = b'' if stat.S_ISDIR(os.fstat(fd).st_mode) else os.pread(fd, 99, 0) if hasattr(os, 'pread') else None
         for name in names:
-            if content is None or content == f'imported {name}'.encode():
+            if written_to(fd) == f'imported {name}'.encode():
                 (target / name).write_bytes(b'the user\'s')
     monkeypatch.setattr(os, 'fsync', write_meanwhile)
     if not links:
@@ -283,6 +293,50 @@ def test_a_file_the_game_writes_while_its_import_is_copied_stays(tmp_path, monke
     assert (target / 'WTF/other.txt').read_bytes() == b'imported WTF/other.txt'
     assert (result['copied'], result['kept'], result['failed']) == (1, 2, 0) and not result['error']
     assert sorted(os.listdir(target / 'WTF')) == ['Config.wtf', 'new.txt', 'other.txt']
+
+
+@pytest.mark.parametrize('now', ['link', 'folder'])
+def test_what_takes_the_place_of_the_default_preferences_during_the_copy_stays(tmp_path, monkeypatch, now):
+    source, target, elsewhere = tmp_path / 'bnet/_retail_', tmp_path / 'scuffle/_retail_', tmp_path / 'mine.wtf'
+    default, preferences = b'SET portal "EU"\n', target / 'WTF/Config.wtf'
+    for path, content in ((source / 'WTF/Config.wtf', b'imported'), (preferences, default), (elsewhere, default)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    sync = os.fsync
+    def replace_meanwhile(fd):
+        sync(fd)
+        if written_to(fd) == b'imported':
+            preferences.unlink()
+            if now == 'folder':
+                preferences.mkdir()
+                return
+            try:
+                preferences.symlink_to(elsewhere)
+            except OSError:
+                preferences.write_bytes(b'mine')    # Windows without the right to make links
+    monkeypatch.setattr(os, 'fsync', replace_meanwhile)
+    result = imports.copy_settings(source, target, replaceable={'WTF/Config.wtf': default})
+    assert (result['copied'], result['kept'], result['failed']) == (0, 1, 0)
+    assert preferences.is_dir() if now == 'folder' else preferences.read_bytes() != b'imported'
+    assert elsewhere.read_bytes() == default
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows renames without replacing by itself')
+def test_a_name_that_cannot_be_looked_at_is_not_free(tmp_path, monkeypatch):
+    source, target = tmp_path / 'copy', tmp_path / 'macros.txt'
+    source.write_bytes(b'imported')
+    target.write_bytes(b'the user\'s')
+    def refused(error):
+        def call(path, *args, **kwargs):
+            raise OSError(error, os.strerror(error), str(path))
+        return call
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'link', refused(errno.EPERM))     # as on a FAT drive
+        patch.setattr(os, 'stat', refused(errno.EIO))
+        patch.setattr(os, 'lstat', refused(errno.EIO))
+        with pytest.raises(OSError, match='Input/output error'):
+            system.rename_to_free(source, target)
+    assert target.read_bytes() == b'the user\'s' and source.exists()
 
 
 def test_of_two_files_whose_names_differ_only_in_case_one_is_copied(tmp_path):
