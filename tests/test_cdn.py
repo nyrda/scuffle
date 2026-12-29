@@ -14,13 +14,14 @@ import threading
 import time
 import traceback
 import os
+import sys
 import unittest
 from unittest import mock
 
 import pytest
 
 from scuffle.ngdp.cdn import (CDNClient, CDNError, HTTPStatusError, IntegrityError, connection_failed,
-                            parse_config, parse_index, parse_psv)
+                            parse_config, parse_index, parse_psv, read_shared)
 from scuffle.ngdp.models import DownloadEntry, Location
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -294,7 +295,9 @@ class CDNTests(unittest.TestCase):
     def test_a_file_windows_does_not_let_go_counts_as_written_only_with_the_same_content(self):
         client, path = self.client("http://localhost"), self.cache / "configs" / "file"
         path.parent.mkdir()
-        with mock.patch("scuffle.ngdp.cdn.os.replace", side_effect=PermissionError("in use")):
+        refused = PermissionError("in use")
+        with mock.patch("scuffle.ngdp.cdn.os.replace", side_effect=refused), \
+                mock.patch("scuffle.ngdp.cdn.os.rename", side_effect=refused):
             for before, kept in ((b"new", True), (b"old", False), (None, False)):
                 path.unlink(missing_ok=True)
                 if before is not None:
@@ -307,6 +310,23 @@ class CDNTests(unittest.TestCase):
                             client._atomic(path, b"new")
                     self.assertEqual([p.read_bytes() for p in path.parent.iterdir()],
                                      [] if before is None else [before])
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="other systems open a file at any time")
+    def test_a_file_windows_does_not_open_for_a_moment_is_read_after_it(self):
+        path = self.cache / "configs" / "file"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"data")
+        # As a rename does, this opens the file without letting anyone else read it.
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+        self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+        with self.assertRaises(PermissionError):
+            path.read_bytes()
+        threading.Timer(0.2, kernel32.CloseHandle, (handle,)).start()
+        self.assertEqual(read_shared(path), b"data")
 
     def test_exact_ranges_and_ignored_huge_response(self):
         archive = "12" * 16

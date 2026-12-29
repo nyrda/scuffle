@@ -77,6 +77,17 @@ def _key(key: str | bytes) -> str:
     return value
 
 
+def read_shared(path: Path) -> bytes:
+    """Read a file that another client may be putting there. Windows refuses to open it in that moment,
+    which is over at once."""
+    for _ in range(40 if system.WINDOWS else 0):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            time.sleep(0.025)
+    return path.read_bytes()
+
+
 def parse_psv(data: bytes) -> list[dict[str, str]]:
     lines = [line for line in data.decode("utf-8-sig").splitlines()
              if line.strip() and not line.startswith("#")]
@@ -621,11 +632,12 @@ class CDNClient:
                 stream.flush()
                 os.fsync(stream.fileno())
             try:
-                os.replace(part, path)
-            except PermissionError:
-                # Windows replaces no file another client is reading, such as the one it just wrote.
-                if not path.is_file() or path.read_bytes() != data:
-                    raise
+                # Windows replaces no file that is being read, and opens none while it is replaced. So
+                # there, what another client has just written stays. A rename never replaces on Windows.
+                (os.rename if system.WINDOWS else os.replace)(part, path)
+            except (FileExistsError, PermissionError):
+                if not path.is_file() or read_shared(path) != data:
+                    os.replace(part, path)
         finally:
             part.unlink(missing_ok=True)
         system.sync_directory(path.parent)
@@ -710,7 +722,7 @@ class CDNClient:
             if not is_whole(data):
                 raise IntegrityError("Configuration MD5 does not match its key")
         with self._locks[hash(path) % len(self._locks)]:
-            if not path.exists() or not is_whole(path.read_bytes()):
+            if not path.exists() or not is_whole(read_shared(path)):
                 self._atomic(path, self._bytes(urls, 4 * 1024 * 1024, validator=verify))
         return path
 
