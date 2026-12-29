@@ -163,7 +163,8 @@ of its own and not a link to the old. When a running move is undone, the copy's
 goes where the source has that name. A file that the folder that stays has only
 as a link never goes, since the link can lead to it.
 
-Each file is checked right before it goes, and folders go from the deepest up.
+Each file is checked right before it goes, at last whether it changed since it
+was compared, and folders go from the deepest up.
 What arrives meanwhile stays. The deletion also looks again, for each folder
 and file and before Scuffle's own state goes, whether the folder that stays is
 still the same installation, which carries the marker of the move while this
@@ -203,7 +204,7 @@ The window settles the setting and the markers before it opens the library,
 which takes no time. The worker then deletes the other folder as a settling
 `MoveTask`, so a large deletion never holds up the window. The command line
 recovers in full before it opens the library. Within a running Scuffle, a
-failed or cancelled move runs the same recovery at once, from the journal on
+move that fails or is cancelled at any point runs the same recovery at once, from the journal on
 disk rather than from its own copy, which a failed write can leave ahead. A
 test kills a real process at every rename, write, copy and deletion of both
 modes and checks that one complete root remains and that recovery ends at it.
@@ -585,7 +586,11 @@ links, copies regular files only and reuses a target folder of the same name in
 any case, such as the `INTERFACE` an install creates. An existing file is kept
 unless it is still byte for byte the `Config.wtf` the install wrote. Each file
 is written through a temporary file, synced and renamed, so neither a crash nor
-a power loss leaves a partial file that a later run would keep. Several files
+a power loss leaves a partial file that a later run would keep. The game or an
+addon manager can write there meanwhile. So a new file never replaces one that
+took its name since, and the `Config.wtf` is compared again once its copy is
+ready. Nothing is written into a target folder that cannot be listed, since what
+is in it may be the user's. The client page then says so. Several files
 are copied at a time, since most of the time goes into waiting for the drive.
 The folders are synced last. The client shows how many files are done. A pause
 or closing Scuffle stops the copy between files. The import then stays in the
