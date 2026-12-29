@@ -12,6 +12,7 @@ import struct
 import tempfile
 import threading
 import time
+import traceback
 import os
 import unittest
 from unittest import mock
@@ -249,7 +250,7 @@ class CDNTests(unittest.TestCase):
 
     def test_clients_that_ask_for_the_same_at_the_same_time_do_not_disturb_each_other(self):
         """The update check, the download queue and a game start each have a client of their own."""
-        count, config = 4, b"archives = " + b"12" * 16 + b"\n"
+        count, rounds, config = 4, 50, b"archives = " + b"12" * 16 + b"\n"
         key = hashlib.md5(config).hexdigest()
         routes = {f"/tpr/wow/config/{key[:2]}/{key[2:4]}/{key}": config}
         together, fsync = threading.Barrier(count), os.fsync
@@ -265,25 +266,30 @@ class CDNTests(unittest.TestCase):
                                    f"VersionsName!String:0|ProductConfig!HEX:16\neu|{key}|{key}||1|1.0|{key}\n").encode()
             routes["/cdns"] = (f"Name!STRING:0|Path!STRING:0|Servers!STRING:0|ConfigPath!STRING:0\n"
                                f"eu|tpr/wow|{root}/|tpr/configs/data\n").encode()
-            clients = [self.client(root, metadata_base=root) for _ in range(count)]
             failures = []
 
             def ask(client):
                 try:
                     client.discover()
                     self.assertEqual(client.get_config(key).read_bytes(), config)
-                except Exception as error:
-                    failures.append(error)
+                except Exception:
+                    failures.append(traceback.format_exc())
             with mock.patch("scuffle.ngdp.cdn.os.fsync", all_have_written), \
                     mock.patch("scuffle.ngdp.cdn.system.sync_directory"):
-                threads = [threading.Thread(target=ask, args=(client,)) for client in clients]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join(30)
-            self.assertEqual(failures, [])
-            self.assertEqual(len(seen), 3 * count)      # nobody had to ask again
-        self.assertEqual([path.name for path in (self.cache / "configs").iterdir()], [key])
+                # Many times, since Windows refuses a file only in the moment another client puts it there.
+                for number in range(rounds):
+                    cache = self.cache / str(number)
+                    clients = [CDNClient(cache, "eu", "wowf", metadata_base=root, allow_http=True, workers=2,
+                                         timeout=5, retries=2, backoff=0) for _ in range(count)]
+                    self.clients += clients
+                    threads = [threading.Thread(target=ask, args=(client,)) for client in clients]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join(30)
+                    self.assertEqual([path.name for path in (cache / "configs").iterdir()], [key])
+            self.assertEqual("\n".join(failures), "")
+            self.assertEqual(len(seen), 3 * count * rounds)     # nobody had to ask again
 
     def test_a_file_windows_does_not_let_go_counts_as_written_only_with_the_same_content(self):
         client, path = self.client("http://localhost"), self.cache / "configs" / "file"
