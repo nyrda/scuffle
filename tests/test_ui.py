@@ -2993,6 +2993,30 @@ def test_a_kept_browser_session_signs_in_without_showing_the_page(qt, unseen, si
     assert unseen.settings_button.isEnabled()
 
 
+def test_cookies_the_browser_reports_late_belong_to_the_kept_session(qt, monkeypatch, sign_in_address):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtNetwork import QNetworkCookie
+    from scuffle.ui import websignin
+    added = websignin.WebSignIn._added
+
+    def late(self, cookie):         # as on a busy computer, still in the order they were set
+        if cookie.name() == b'login':
+            return added(self, cookie)
+        kept = QNetworkCookie(cookie)
+        QTimer.singleShot(1000, self, lambda: added(self, kept))
+    monkeypatch.setattr(websignin.WebSignIn, '_added', late)
+    web, results = websignin.WebSignIn(), []
+    web.finished.connect(lambda ticket, session: results.append((ticket, session)))
+    web.start(sign_in_address, b'login=known; HttpOnly; domain=eu.account.battle.net; path=/')
+    redirected = []
+    web.page.redirected.connect(redirected.append)
+    assert until(qt, lambda: redirected)
+    assert until(qt, lambda: results, 4)        # sooner than the wait for a cookie that is never reported
+    [(ticket, session)] = results
+    assert ticket == b'EU-0123abcd-314159265' and b'login=known' in session and b'seen=again' in session
+    assert b'scuffle' not in session
+
+
 def test_a_browser_session_battlenet_no_longer_knows_shows_the_page(qt, unseen, sign_in_address):
     unseen.settings.sign_in_with_browser = False
     unseen.accounts.on_sign_in_requested(sign_in_address, b'login=ended; domain=eu.account.battle.net; path=/')

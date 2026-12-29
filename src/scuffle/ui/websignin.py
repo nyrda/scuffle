@@ -32,8 +32,11 @@ if TYPE_CHECKING:
 SETTLE = 1500
 # A page that neither loads nor redirects is shown after this long, so the user sees why.
 PATIENCE = 20000
-# Cookies the redirect's own answer sets are reported a moment after the redirect.
-COOKIE_WAIT = 400
+# Cookies the redirect's own answer sets can be reported after the redirect, and late on a busy computer.
+# They are reported in the order they were set. So a cookie of Scuffle's own is set then, for a name
+# that cannot exist, and once it is reported all are there. This is the wait if it never is.
+LAST_COOKIE, LAST_DOMAIN = b'scuffle-last', 'scuffle.invalid'
+COOKIE_WAIT = 5000
 MINIMUM_HEIGHT = 240
 # What Chromium's sandbox needs on Linux: a process that makes a user namespace, and in it the
 # PID and network namespaces it shuts the page's process into. os.unshare came with Python 3.12,
@@ -241,6 +244,10 @@ class WebSignIn(QWidget):
 
     def _added(self, cookie: QNetworkCookie) -> None:
         from PySide6.QtNetwork import QNetworkCookie
+        if cookie.name().data() == LAST_COOKIE and cookie.domain().lstrip('.') == LAST_DOMAIN:
+            if self.page is not None and self._ticket is not None:     # not after a cancel
+                self._finish()
+            return
         self._jar[self._key(cookie)] = QNetworkCookie(cookie)
         if self._waiting:
             self._waiting.discard(self._key(cookie))
@@ -278,6 +285,14 @@ class WebSignIn(QWidget):
         self._settle.stop()
         self._patience.stop()
         self._cookies_in.start()
+        self._set_last_cookie()
+
+    def _set_last_cookie(self) -> None:
+        from PySide6.QtNetwork import QNetworkCookie
+        cookie = QNetworkCookie(LAST_COOKIE, b'1')
+        cookie.setDomain(LAST_DOMAIN)
+        cookie.setPath('/')
+        self.profile.cookieStore().setCookie(cookie, QUrl(f'https://{LAST_DOMAIN}/'))
 
     def _finish(self) -> None:
         ticket, session = self._ticket, pack(self._jar.values())
