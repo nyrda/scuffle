@@ -12,14 +12,16 @@ import struct
 import tempfile
 import threading
 import time
+import traceback
 import os
+import sys
 import unittest
 from unittest import mock
 
 import pytest
 
 from scuffle.ngdp.cdn import (CDNClient, CDNError, HTTPStatusError, IntegrityError, connection_failed,
-                            parse_config, parse_index, parse_psv)
+                            parse_config, parse_index, parse_psv, read_shared)
 from scuffle.ngdp.models import DownloadEntry, Location
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -249,7 +251,7 @@ class CDNTests(unittest.TestCase):
 
     def test_clients_that_ask_for_the_same_at_the_same_time_do_not_disturb_each_other(self):
         """The update check, the download queue and a game start each have a client of their own."""
-        count, config = 4, b"archives = " + b"12" * 16 + b"\n"
+        count, rounds, config = 4, 50, b"archives = " + b"12" * 16 + b"\n"
         key = hashlib.md5(config).hexdigest()
         routes = {f"/tpr/wow/config/{key[:2]}/{key[2:4]}/{key}": config}
         together, fsync = threading.Barrier(count), os.fsync
@@ -265,30 +267,37 @@ class CDNTests(unittest.TestCase):
                                    f"VersionsName!String:0|ProductConfig!HEX:16\neu|{key}|{key}||1|1.0|{key}\n").encode()
             routes["/cdns"] = (f"Name!STRING:0|Path!STRING:0|Servers!STRING:0|ConfigPath!STRING:0\n"
                                f"eu|tpr/wow|{root}/|tpr/configs/data\n").encode()
-            clients = [self.client(root, metadata_base=root) for _ in range(count)]
             failures = []
 
             def ask(client):
                 try:
                     client.discover()
                     self.assertEqual(client.get_config(key).read_bytes(), config)
-                except Exception as error:
-                    failures.append(error)
+                except Exception:
+                    failures.append(traceback.format_exc())
             with mock.patch("scuffle.ngdp.cdn.os.fsync", all_have_written), \
                     mock.patch("scuffle.ngdp.cdn.system.sync_directory"):
-                threads = [threading.Thread(target=ask, args=(client,)) for client in clients]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join(30)
-            self.assertEqual(failures, [])
-            self.assertEqual(len(seen), 3 * count)      # nobody had to ask again
-        self.assertEqual([path.name for path in (self.cache / "configs").iterdir()], [key])
+                # Many times, since Windows refuses a file only in the moment another client puts it there.
+                for number in range(rounds):
+                    cache = self.cache / str(number)
+                    clients = [CDNClient(cache, "eu", "wowf", metadata_base=root, allow_http=True, workers=2,
+                                         timeout=5, retries=2, backoff=0) for _ in range(count)]
+                    self.clients += clients
+                    threads = [threading.Thread(target=ask, args=(client,)) for client in clients]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join(30)
+                    self.assertEqual([path.name for path in (cache / "configs").iterdir()], [key])
+            self.assertEqual("\n".join(failures), "")
+            self.assertEqual(len(seen), 3 * count * rounds)     # nobody had to ask again
 
     def test_a_file_windows_does_not_let_go_counts_as_written_only_with_the_same_content(self):
         client, path = self.client("http://localhost"), self.cache / "configs" / "file"
         path.parent.mkdir()
-        with mock.patch("scuffle.ngdp.cdn.os.replace", side_effect=PermissionError("in use")):
+        refused = PermissionError("in use")
+        with mock.patch("scuffle.ngdp.cdn.os.replace", side_effect=refused), \
+                mock.patch("scuffle.ngdp.cdn.os.rename", side_effect=refused):
             for before, kept in ((b"new", True), (b"old", False), (None, False)):
                 path.unlink(missing_ok=True)
                 if before is not None:
@@ -301,6 +310,39 @@ class CDNTests(unittest.TestCase):
                             client._atomic(path, b"new")
                     self.assertEqual([p.read_bytes() for p in path.parent.iterdir()],
                                      [] if before is None else [before])
+
+    def test_a_damaged_file_that_another_client_repairs_first_is_no_failure(self):
+        client, path = self.client("http://localhost"), self.cache / "configs" / "file"
+        path.parent.mkdir()
+        path.write_bytes(b"damaged")
+        tries = []
+
+        def refused(_part, _path):      # as Windows does, the second time since the other client's file is read
+            tries.append(path.read_bytes())
+            if len(tries) == 2:
+                path.write_bytes(b"new")
+            raise PermissionError("in use")
+        with mock.patch("scuffle.ngdp.cdn.os.replace", refused), mock.patch("scuffle.ngdp.cdn.os.rename", refused):
+            client._atomic(path, b"new")
+        self.assertEqual(tries, [b"damaged", b"damaged"])
+        self.assertEqual([p.read_bytes() for p in path.parent.iterdir()], [b"new"])
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="other systems open a file at any time")
+    def test_a_file_windows_does_not_open_for_a_moment_is_read_after_it(self):
+        path = self.cache / "configs" / "file"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"data")
+        # As a rename does, this opens the file without letting anyone else read it.
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0, None)
+        self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+        with self.assertRaises(PermissionError):
+            path.read_bytes()
+        threading.Timer(0.2, kernel32.CloseHandle, (handle,)).start()
+        self.assertEqual(read_shared(path), b"data")
 
     def test_exact_ranges_and_ignored_huge_response(self):
         archive = "12" * 16
