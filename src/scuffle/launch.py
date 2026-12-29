@@ -234,6 +234,14 @@ def game_started(ack: Path) -> bool:
         return False
 
 
+def delete(file: Path) -> None:
+    """Delete a spent credential. One that cannot be deleted is refused again next time, so that costs nothing."""
+    try:
+        file.unlink(missing_ok=True)
+    except OSError as error:
+        events.log.warning('a spent credential could not be deleted: %s', type(error).__name__)
+
+
 class Launcher:
     def __init__(self, settings: Settings, library: Library, runtime: GameRuntime | None = None,
                  vault: Vault | None = None):
@@ -273,6 +281,8 @@ class Launcher:
             except (RuntimeError, OSError) as error:
                 # The sign-in itself is done. Without the browser session the next one asks again.
                 events.log.warning('the browser session could not be kept: %s', type(error).__name__)
+        elif web_session:
+            delete(added.web_session_file)      # it was tried, and the sign-in ended without one
         self.vault.record('signed_in', answer.how)
         return added
 
@@ -308,9 +318,8 @@ class Launcher:
                 # The login stays until the new sign-in is saved, which can be cancelled or cut off. Its
                 # browser session and its place in the list would be gone, and another login active.
                 kept, ended = self.web_session(account), account
-                if account.id is None:
-                    # An older Scuffle's session never named its account, so no sign-in can replace it.
-                    self.vault.remove(account)
+                if not account.is_settled():
+                    self.vault.remove(account)      # the new sign-in would not replace it
         added = self.sign_in(version, sign_in, queue, kept)
         if ended is not None and ended.key != added.key:
             self.vault.remove(ended)        # its tickets are spent, and the sign-in was for another account
@@ -330,7 +339,7 @@ class Launcher:
             renew(account, self.settings.auth_host, version, queue, credential=account.load_login_ticket())
         except CredentialRejected as error:
             self.vault.record('login_ticket_rejected', str(error))
-            account.login_ticket_file.unlink(missing_ok=True)       # or every later renewal tries it again
+            delete(account.login_ticket_file)       # or every later renewal tries it again
             return False
         self.vault.record('renewed_with_login_ticket')
         return True

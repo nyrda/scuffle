@@ -493,6 +493,30 @@ def test_a_cancelled_sign_in_costs_neither_the_account_nor_its_browser_session(v
     assert renewed.number == 2 and battlenet.tickets[saved_ticket(renewed)] == MAIN
 
 
+@pytest.mark.parametrize('left', [b'', None], ids=['cookies cleared', 'in the browser'])
+def test_a_browser_session_the_new_sign_in_ended_without_is_not_kept(vault, battlenet, left):
+    launcher(vault).sign_in(VERSION, battlenet.browser(MAIN, COOKIES))
+    battlenet.tickets.clear()
+    renewed = launcher(vault).renew(VERSION, battlenet.browser(MAIN, left))
+    assert battlenet.kept[-1] == COOKIES and not renewed.has_web_session()
+
+
+def test_an_older_session_that_could_not_move_gives_way_to_the_new_sign_in(vault, battlenet, monkeypatch):
+    older_session(vault, battlenet, MAIN)
+    battlenet.tickets.clear()
+    replace = os.replace
+
+    def fail(source, target):
+        if source == vault.legacy_session:
+            raise OSError('disk full')
+        replace(source, target)
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_module.os, 'replace', fail)
+        launcher(vault).renew(VERSION, battlenet.browser(MAIN))
+    # The old session would take the place of the new one with the next lock.
+    assert battlenet.tickets[saved_ticket(vault.active())] == MAIN and not vault.legacy_session.exists()
+
+
 KNOWN = b'login=known; HttpOnly; domain=.battle.net; path=/'
 
 
