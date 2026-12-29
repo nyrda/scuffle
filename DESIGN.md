@@ -799,9 +799,11 @@ as the Battle.net app has one in its embedded browser.
   reported, the session is whole. If it never is, the sign-in ends after five
   seconds with what is there.
 - **Signing in again.** When Battle.net rejects a login's saved tickets, the
-  launch reads the login's cookies before its folder goes. `auth/websession.py`
-  then asks for the sign-in address itself, with those cookies and without a
-  browser. Battle.net answers a session it knows with a redirect straight to
+  launch signs in again with the login's cookies. `auth/websession.py` first
+  asks for the sign-in address itself, with those cookies and without a
+  browser. The login's folder stays until the new sign-in is saved. A sign-in
+  that is cancelled or loses its connection then costs neither the cookies nor
+  the account's place in the list, and the next Play tries again. Battle.net answers a session it knows with a redirect straight to
   the address that holds the ticket, before any page, so the launch goes on and
   nobody was asked. Only the answer's status, the address it points to and the
   cookies it sets are read. A redirect is followed only to Battle.net's own
@@ -967,10 +969,11 @@ session/
   launch is between Play and Running. A running game already holds its ticket.
 - **Renewal.** Each renewal checks that the logon's account id is the login's
   key before it saves anything. A different id counts as a rejected session. A
-  rejected session deletes that login's folder only, and the browser sign-in
-  starts for it. When the browser then signs in to another account, that
-  account is saved as its own login and becomes active, and the launch stops
-  with a message naming both. Play therefore never starts an account other than
+  rejected session starts the browser sign-in for that login, which replaces its
+  tickets. Until then the login stays listed and active, so a cancelled sign-in
+  never makes Play use another account. When the browser signs in to another
+  account, that account is saved as its own login and becomes active, the folder
+  of the ended one is deleted, and the launch stops with a message naming both. Play therefore never starts an account other than
   the one the sidebar shows.
 - **Adding.** **Add account…** runs the sign-in. The redirect ticket goes
   to one `VerifyAuthToken` and is then dropped. The new session is saved under

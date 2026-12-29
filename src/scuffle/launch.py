@@ -295,7 +295,7 @@ class Launcher:
         self.runtime.prepare()
         account = account or self.vault.active()
         wanted = account.label if account is not None else ''     # read before a rejection deletes it
-        kept = None
+        kept = ended = None
         if account is not None and account.has_session():
             try:
                 renew(account, self.settings.auth_host, version, queue)
@@ -305,10 +305,15 @@ class Launcher:
                 self.vault.record('rejected', str(error))
                 if self.renew_with_login_ticket(account, version, queue):
                     return account
-                # The ticket is spent. Keeping it would claim a sign-in that is gone. Other logins stay.
-                kept = self.web_session(account)        # read before the login's folder goes
-                self.vault.remove(account)
+                # The login stays until the new sign-in is saved, which can be cancelled or cut off. Its
+                # browser session and its place in the list would be gone, and another login active.
+                kept, ended = self.web_session(account), account
+                if account.id is None:
+                    # An older Scuffle's session never named its account, so no sign-in can replace it.
+                    self.vault.remove(account)
         added = self.sign_in(version, sign_in, queue, kept)
+        if ended is not None and ended.key != added.key:
+            self.vault.remove(ended)        # its tickets are spent, and the sign-in was for another account
         if account is not None and account.id is not None and added.id != account.id:
             raise LaunchError(f'Battle.net ended the session of {wanted}, and the browser signed in to '
                               f'{added.label} instead. {added.label} was added and is now the active account. '
@@ -325,6 +330,7 @@ class Launcher:
             renew(account, self.settings.auth_host, version, queue, credential=account.load_login_ticket())
         except CredentialRejected as error:
             self.vault.record('login_ticket_rejected', str(error))
+            account.login_ticket_file.unlink(missing_ok=True)       # or every later renewal tries it again
             return False
         self.vault.record('renewed_with_login_ticket')
         return True

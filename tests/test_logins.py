@@ -317,7 +317,8 @@ def test_a_launch_sign_in_to_another_account_adds_it_and_stops(vault, battlenet)
     third_ticket = saved_ticket(third)
     main = add(vault, battlenet, MAIN)
     battlenet.tickets.pop(saved_ticket(main))       # Battle.net ended MAIN's session
-    with pytest.raises(launch.LaunchError, match='Wanderer#7395.*Account 2'):
+    # Its number is another than that of the ended account, which the message may have to name by number too.
+    with pytest.raises(launch.LaunchError, match='Wanderer#7395.*Account 3'):
         launcher(vault).renew(VERSION, battlenet.browser(ALT))
     # Only the ended session is gone. The account signed in to instead is listed and shown as active.
     assert [login.key for login in vault.logins()] == [str(THIRD), str(ALT)]
@@ -469,6 +470,27 @@ def test_an_ended_session_signs_in_again_with_the_kept_browser_session(vault, ba
     assert renewed.id == MAIN and renewed.load_web_session() == newer
     assert renewed.label == 'Wanderer#7395' and battlenet.tickets[saved_ticket(renewed)] == MAIN
     assert 'with the kept browser session' in vault.history.read_text()
+
+
+def cancelled(url, web_session=None):
+    raise launch.LaunchError('Sign-in was cancelled')
+
+
+def test_a_cancelled_sign_in_costs_neither_the_account_nor_its_browser_session(vault, battlenet):
+    battlenet.hands_back_login_ticket = True
+    add(vault, battlenet, ALT)
+    launcher(vault).sign_in(VERSION, battlenet.browser(MAIN, COOKIES))
+    battlenet.tickets.clear()       # Battle.net ended the sessions
+    battlenet.login_tickets.clear()
+    battlenet.kept.clear()
+    with pytest.raises(launch.LaunchError, match='cancelled'):
+        launcher(vault).renew(VERSION, cancelled)
+    # The next Play is for the same account, and Battle.net can still sign in by itself.
+    assert [login.id for login in vault.logins()] == [ALT, MAIN] and vault.active().id == MAIN
+    assert not vault.active().has_login_ticket()        # it was rejected, so it is not tried again
+    renewed = launcher(vault).renew(VERSION, battlenet.browser(MAIN, COOKIES))
+    assert renewed.id == MAIN and battlenet.kept == [COOKIES]
+    assert renewed.number == 2 and battlenet.tickets[saved_ticket(renewed)] == MAIN
 
 
 KNOWN = b'login=known; HttpOnly; domain=.battle.net; path=/'
